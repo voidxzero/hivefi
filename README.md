@@ -24,7 +24,7 @@ Arch: `packaging/arch/PKGBUILD` (`cd packaging/arch && makepkg -si`). Tests: `py
 - **Auto playlists** (rule-based), playlists with M3U8 / PLS / XSPF import and export, play history and statistics.
 - **Folder view** for local folders and the server's own folder tree.
 - **Tools:** tag editor, batch tag tools, Organise Files (move/rename from a tag pattern), Convert (ffmpeg), ReplayGain
-  scan (EBU R128), Find Duplicates / Missing Files, cover art search (MusicBrainz), Sync to Device, Inbox folder.
+  scan (EBU R128), Find Duplicates / Missing Files, cover art search (MusicBrainz), Sync to Folder, Inbox folder.
 
 Nothing is ever deleted from disk: "remove" always means removing from the library.
 
@@ -93,6 +93,22 @@ File → Preferences → Navidrome.
 
 Also: **Last.fm** and **ListenBrainz** scrobbling, podcasts, internet radio and desktop notifications.
 
+## iPod and Rockbox
+
+Tools → Devices (Ctrl+Shift+D) or the Send to Device item on a track's right-click menu. Players are found as soon as
+they are mounted.
+
+- **Summary:** model, firmware or Rockbox version, serial number, capacity with a music / other / free bar, and the
+  battery level when the system can read it (most iPods in disk mode don't report it).
+- **Music and playlists on the device:** search, remove, copy back to the computer, make or delete playlists.
+- **Sync:** all music, or only the artists, albums, genres and playlists you check, with a size check against free
+  space. Formats the player can't play are converted (an iPod gets AAC, ALAC or MP3; anything over 48 kHz is brought
+  down), and you can choose to convert all lossless files to save space. Removing music that is no longer chosen only
+  ever touches what Hivefi put there.
+- **Rockbox** players (any model) are plain files and need nothing extra; update the database on the player afterwards.
+  **iPods with Apple's firmware** need [libgpod](https://sourceforge.net/projects/gtkpod/) (`./install.sh --deps`
+  installs it) to read and write the iTunesDB, with album art.
+
 ## Updates
 
 On start-up Hivefi checks `github.com/voidxzero/hivefi` (`main`) and offers to update and restart (Help → Check for
@@ -106,4 +122,4 @@ Config: `~/.config/hivefi/config.json` (mode 0600, holds the server password). L
 
 ## Not done yet
 
-DSD, room-correction convolution, CD ripping and MusicBrainz auto-tagging.
+DSD, room-correction convolution, CD ripping, MusicBrainz auto-tagging, and copying play counts back from an iPod.

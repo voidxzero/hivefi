@@ -100,6 +100,8 @@ class Config:
     write_ratings: bool = False          # also store star ratings in local files' tags
     server_folders: list = field(default_factory=list)   # Subsonic music-folder ids to sync ([] = all libraries)
     server_folder_names: dict = field(default_factory=dict)   # id -> name of the server's libraries (last seen)
+    devices: dict = field(default_factory=dict)       # iPod / Rockbox device id -> what to sync to it (see devices.py)
+    device_folders: list = field(default_factory=list)   # extra folders to look for a player in (Devices → Add Folder)
     player_bar: dict = field(default_factory=dict)    # position, items, height, status, borders, colours; see ui/playerbar
     seek_style: str = "waveform"         # slider | bar | waveform | wave_line
     waveform_remote: bool = False        # also analyse streamed (server) tracks for the waveform: downloads the track

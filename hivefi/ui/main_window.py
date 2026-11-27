@@ -216,6 +216,10 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
 
         self.sync_timer = QTimer(self, timeout=lambda: self.sync_now(silent=True))
         self._apply_sync_timer()
+        self._devices, self._dev_mounts, self._devices_win = [], None, None
+        self.device_timer = QTimer(self, interval=3000, timeout=self._devices_changed)   # iPods / Rockbox players
+        self.device_timer.start()
+        QTimer.singleShot(0, lambda: self._devices_changed(announce=False))
         self.refresh_playlists()
         self.status_lbl.setText("Loading library…")
         w = Worker(lambda _p: len(self.db.all_tracks()), self)       # fill the track cache off the UI thread
@@ -610,7 +614,8 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         tl = mb.addMenu("&Tools")
         tl.addAction("&Organise Files…", self._organize)
         tl.addAction("&Convert…", self._convert)
-        tl.addAction("S&ync to Device…", self._sync_device)
+        tl.addAction("D&evices (iPod, Rockbox)…", QKeySequence("Ctrl+Shift+D"), self.open_devices)
+        tl.addAction("S&ync to Folder / Device…", self._sync_device)
         tl.addAction("Scan &ReplayGain…", self._scan_rg)
         tl.addAction("Find Cover Art &Online…", self._find_covers_online)
         tl.addAction("&Batch Tag Tools…", self._tag_tools)
@@ -1400,6 +1405,10 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
             cm.addAction("Set Cover from Image…", lambda: self._set_cover(local))
             cm.addAction("Find Online…", lambda: self._find_covers_online(local, only_missing=False))
             cm.addAction("Remove Embedded Cover", lambda: self._set_cover(local, remove=True))
+        if self._devices and any(t["source"] in ("local", "remote") for t in sel):
+            dm = m.addMenu("Send to Device")
+            for d in self._devices:
+                dm.addAction(d.title, lambda uid=d.uid: self._send_to_device(uid, sel))
         m.addSeparator()
         m.addAction("Remove from Library…", lambda: self._remove_from_library(sel))
         m.exec(gpos)
@@ -1861,6 +1870,43 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
                 QMessageBox.warning(self, "Sync to Device", "\n".join(st["errors"][:12]))
         w.done.connect(done)
         self._run(w)
+
+    # --- iPods and Rockbox players ---
+    def _devices_changed(self, announce=True, force=False):
+        """Look for players when what is mounted changes (cheap: /proc/self/mounts), and say when one arrives."""
+        from .. import devices
+        key = (tuple(sorted(m for _b, m, t in devices.mounts() if t in devices.FS_TYPES)), tuple(self.cfg.device_folders))
+        if key == self._dev_mounts and not force:
+            return
+        self._dev_mounts = key
+        old = {d.uid for d in self._devices}
+        self._devices = devices.find(self.cfg.device_folders)
+        new = [d for d in self._devices if d.uid not in old]
+        if announce and new:
+            self.statusBar().showMessage(f"{new[0].title} ({new[0].kind_label}) connected: Tools → Devices", 10000)
+        win = self._devices_win
+        if win is not None and win.isVisible() and not win._busy and (new or len(old) != len(self._devices)):
+            win.refresh_devices()
+
+    def open_devices(self, _checked=False):
+        from .devices_dialog import DevicesWindow
+        if self._devices_win is None:
+            self._devices_win = DevicesWindow(self)
+        self._devices_win.show(); self._devices_win.raise_(); self._devices_win.activateWindow()
+        return self._devices_win
+
+    def _send_to_device(self, uid, tracks):
+        win = self.open_devices()
+        i = next((n for n, d in enumerate(win.devs) if d.uid == uid), -1)
+        if i < 0:
+            return
+        if win.combo.currentIndex() != i:
+            win.combo.setCurrentIndex(i)
+        if win._busy:                                   # still reading the device: send once that is done
+            QTimer.singleShot(500, lambda: self._send_to_device(uid, tracks))
+            return
+        win.tabs.setCurrentIndex(1)
+        win.send(tracks)
 
     def _tag_tools(self, tracks=None):
         tr = self._tool_tracks(tracks)
@@ -2620,7 +2666,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         if getattr(self, "menu_win", None): self.menu_win.close()
         self._save_session()
         if getattr(self, "_autosave", None) is not None: self._autosave.stop()
-        for name in ("sync_timer", "sleep_timer"):              # a closed window must not wake up again (the sync
+        for name in ("sync_timer", "sleep_timer", "device_timer"):   # a closed window must not wake up again (the sync
             t = getattr(self, name, None)                        # timer fires every few minutes)
             if t is not None: t.stop()
         if self.tray: self.tray.hide()

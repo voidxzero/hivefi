@@ -10,11 +10,29 @@ FORMATS = {   # label: (extension, ffmpeg audio args, keeps cover?)
     "MP3 V0 (VBR ~245 kbps)": ("mp3", ["-c:a", "libmp3lame", "-q:a", "0"], True),
     "MP3 320 kbps": ("mp3", ["-c:a", "libmp3lame", "-b:a", "320k"], True),
     "MP3 192 kbps": ("mp3", ["-c:a", "libmp3lame", "-b:a", "192k"], True),
-    "AAC 256 kbps (m4a)": ("m4a", ["-c:a", "aac", "-b:a", "256k"], True),
+    "AAC 256 kbps (m4a)": ("m4a", ["-c:a", "aac", "-b:a", "256k", "-af", "aformat=sample_rates=44100|48000"], True),
+    # 16-bit, at most 48 kHz: what an iPod with Apple's firmware plays
+    "Apple Lossless (ALAC, m4a)": ("m4a", ["-c:a", "alac", "-af", "aformat=sample_fmts=s16p:sample_rates=44100|48000"], True),
     "Opus 128 kbps": ("opus", ["-c:a", "libopus", "-b:a", "128k"], False),
     "Ogg Vorbis (q6)": ("ogg", ["-c:a", "libvorbis", "-q:a", "6"], False),
     "WAV (16-bit)": ("wav", ["-c:a", "pcm_s16le"], False),
 }
+
+
+KBPS = {"MP3 V0 (VBR ~245 kbps)": 245, "MP3 320 kbps": 320, "MP3 192 kbps": 192, "AAC 256 kbps (m4a)": 256,
+        "Opus 128 kbps": 128, "Ogg Vorbis (q6)": 192, "WAV (16-bit)": 1411, "Apple Lossless (ALAC, m4a)": 800}
+
+
+def estimate_size(t: dict, label: str) -> int:
+    """Roughly how many bytes a track takes once converted (for 'will it fit' checks)."""
+    secs = float(t.get("duration") or 0)
+    if label == "FLAC (lossless)":
+        lossless = (t.get("suffix") or "").lower() in ("flac", "wav", "aiff", "aif", "alac", "ape", "wv")
+        return int(t.get("size") or 0) if lossless and t.get("size") else int(secs * 900 * 125)
+    est = int(secs * KBPS.get(label, 256) * 125)
+    if label.startswith("Apple Lossless") and t.get("size") and (t.get("suffix") or "") in ("flac", "wav", "aiff"):
+        est = min(est, int(t["size"] * 1.05))
+    return est
 
 
 def available() -> bool:

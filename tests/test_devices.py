@@ -1,0 +1,234 @@
+"""iPods and Rockbox players: recognising them, their details, the music on them, and syncing a chosen part of the
+library (artists, albums, genres, playlists) with conversion, playlists and safe removal."""
+import os
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from hivefi import devices, gpod, scanner
+from tests.test_gui import win  # noqa: F401 - the shared window fixture
+
+need_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg needed")
+need_gpod = pytest.mark.skipif(not gpod.available(), reason="libgpod needed (or HIVEFI_LIBGPOD=/path/libgpod.so.4)")
+
+
+def mk(path, rate=44100, fmt=None, **tags):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"sine=d=2:sample_rate={rate}"]
+    if fmt:
+        cmd += ["-sample_fmt", fmt]
+    for k, v in tags.items():
+        cmd += ["-metadata", f"{k}={v}"]
+    subprocess.run(cmd + [str(path)], check=True)
+
+
+@pytest.fixture
+def library(tmp_path):
+    m = tmp_path / "music"
+    mk(m / "a.flac", title="One", artist="Band", album="Alb", track="1", genre="Rock")
+    mk(m / "b.flac", rate=96000, fmt="s32", title="Two", artist="Band", album="Alb", track="2", genre="Rock")
+    mk(m / "c.mp3", title="Three", artist="Other", album="X", track="1", genre="Jazz")
+    mk(m / "d.ogg", title="Four", artist="Third", album="Y", track="1", genre="Pop")
+    tracks = []
+    for p in sorted(m.iterdir()):
+        t = scanner.read_tags(str(p)); t.update(path=str(p), key=str(p), source="local", rg_gain=-6.0, rating=4)
+        tracks.append(t)
+    return {t["title"]: t for t in tracks}
+
+
+def rockbox(tmp_path):
+    d = tmp_path / "rockbox"
+    (d / ".rockbox").mkdir(parents=True)
+    (d / ".rockbox" / "rockbox-info.txt").write_text("Target: ipodvideo\nVersion: 4.0-abc\n")
+    return d
+
+
+def test_firmware_version_and_profile_cleaning():
+    assert devices.firmware_version({"visibleBuildID": "0x01128000 (1.1.2)"}) == "1.1.2"
+    assert devices.firmware_version({"VisibleBuildID": 0x01300000}) == "1.3"
+    assert devices.firmware_version({}) == ""
+    p = devices.clean_profile({"what": "odd", "artists": ["A", 3], "fmt": "nope", "convert": "x", "remove": 1}, "ipod")
+    assert p["what"] == "all" and p["artists"] == ["A", "3"] and p["fmt"] == devices.IPOD_DEFAULT_FMT
+    assert p["convert"] == "needed" and p["remove"] is True
+    assert devices.clean_profile({}, "rockbox")["fmt"] is None
+
+
+def test_select_by_artist_album_genre_and_playlist(library):
+    t = list(library.values())
+    p = devices.clean_profile({"what": "selected", "artists": ["Other"]}, "rockbox")
+    assert [x["title"] for x in devices.select(p, t, {})[0]] == ["Three"]
+    p["albums"] = [devices.album_key(library["One"])]
+    p["genres"] = ["Pop"]
+    assert sorted(x["title"] for x in devices.select(p, t, {})[0]) == ["Four", "One", "Three", "Two"]
+    p = devices.clean_profile({"what": "selected", "playlists": ["Mix"]}, "rockbox")
+    sel, pls = devices.select(p, t, {"Mix": [library["Two"], library["Two"]], "Other": t})
+    assert [x["title"] for x in sel] == ["Two"] and list(pls) == ["Mix"]          # each track once
+    remote = dict(source="remote", remote_id="9", title="R", artist="Band")
+    assert remote not in devices.select(devices.clean_profile({}, "ipod"), t + [remote], {})[0]
+    assert remote in devices.select(devices.clean_profile({"server": True}, "ipod"), t + [remote], {})[0]
+
+
+def test_what_needs_converting():
+    flac, mp3 = dict(suffix="flac"), dict(suffix="mp3", sample_rate=44100)
+    assert devices.needs_convert(flac, "ipod", "needed") and not devices.needs_convert(flac, "rockbox", "needed")
+    assert not devices.needs_convert(mp3, "ipod", "needed") and devices.needs_convert(mp3, "ipod", "all")
+    assert devices.needs_convert(dict(suffix="m4a", sample_rate=96000), "ipod", "needed")
+    assert devices.needs_convert(flac, "rockbox", "lossless")
+
+
+def test_recognises_players(tmp_path, monkeypatch):
+    rb = rockbox(tmp_path)
+    ip = tmp_path / "ipod" / "iPod_Control" / "Device"
+    ip.mkdir(parents=True)
+    (ip / "SysInfo").write_text("ModelNumStr: xA450\nFirewireGuid: 0x000A27001234ABCD\nvisibleBuildID: 0x01128000 (1.1.2)\n")
+    (tmp_path / "stick").mkdir()
+    monkeypatch.setenv("HIVEFI_DEVICE_DIRS", os.pathsep.join(map(str, (rb, tmp_path / "ipod", tmp_path / "stick"))))
+    found = {d.kind: d for d in devices.find()}
+    assert set(found) == {"rockbox", "ipod"}                                     # a plain folder is not a player
+    r, i = found["rockbox"], found["ipod"]
+    assert r.model == "iPod Video (5th/5.5th gen)" and r.rockbox["Version"] == "4.0-abc"
+    assert i.firmware == "1.1.2" and i.uid == "ipod:000A27001234ABCD" and i.sysinfo["ModelNumStr"] == "xA450"
+    rows = dict(devices.summary(i))
+    assert rows["Firmware"] == "1.1.2" and "free" in rows["Capacity"] and rows["Battery"]
+    assert dict(devices.summary(r))["Rockbox version"] == "4.0-abc"
+
+
+@need_ffmpeg
+def test_rockbox_sync_playlists_and_removal(tmp_path, library):
+    dev = devices.probe(rockbox(tmp_path))
+    lib = devices.open_library(dev); lib.load()
+    t = list(library.values())
+    p = devices.clean_profile({"what": "selected", "artists": ["Band"], "playlists": ["Mix"]}, "rockbox")
+    sel, pls = devices.select(p, t, {"Mix": [library["Three"], library["One"]]})
+    sp = lib.plan_sync(sel, pls, p)
+    assert len(sp.add) == 3 and sp.keep == 0 and sp.bytes_add > 0
+    st = lib.run_sync(sp)
+    assert st["added"] == 3 and st["playlists"] == 1 and not st["errors"]
+    root = Path(dev.mount)
+    assert (root / "Music/Band/Alb/01 - One.flac").exists()                      # FLAC stays FLAC on Rockbox
+    lib.load()
+    assert sorted(x["title"] for x in lib.tracks) == ["One", "Three", "Two"]
+    assert [(n, [m["title"] for m in mem]) for n, _r, mem in lib.playlists()] == [("Mix", ["Three", "One"])]
+    assert lib.plan_sync(sel, pls, p).keep == 3                                 # nothing new the second time
+    # music the user put there is never removed by a sync
+    shutil.copy(library["Four"]["path"], root / "mine.ogg")
+    p.update(artists=[], playlists=[], albums=[devices.album_key(library["One"])], remove=True)
+    sel, pls = devices.select(p, t, {})
+    sp = lib.plan_sync(sel, pls, p)
+    assert [x["title"] for x in sp.remove] == ["Three"]
+    st = lib.run_sync(sp)
+    assert st["removed"] == 1 and (root / "mine.ogg").exists() and not (root / "Music/Other").exists()
+    assert not (root / "Playlists/Mix.m3u8").exists()                           # its playlist went with it
+    # by hand: remove a track, copy one back to the computer
+    lib.load()
+    one = next(x for x in lib.tracks if x["title"] == "One")
+    assert lib.remove([one]) == [] and not Path(one["path"]).exists()
+    n, errors = lib.copy_out([x for x in lib.tracks if x["title"] == "Two"], tmp_path / "back")
+    assert n == 1 and not errors and (tmp_path / "back/Band/Alb/02 - Two.flac").exists()
+
+
+@need_ffmpeg
+def test_rockbox_convert_lossless(tmp_path, library):
+    dev = devices.probe(rockbox(tmp_path))
+    lib = devices.open_library(dev); lib.load()
+    p = devices.clean_profile({"convert": "lossless", "fmt": "MP3 192 kbps", "music_dir": ""}, "rockbox")
+    sel, _ = devices.select(p, [library["One"], library["Three"]], {})
+    assert lib.run_sync(lib.plan_sync(sel, {}, p))["added"] == 2
+    root = Path(dev.mount)
+    assert (root / "Band/Alb/01 - One.mp3").exists() and (root / "Other/X/01 - Three.mp3").exists()
+
+
+@need_ffmpeg
+@need_gpod
+def test_ipod_sync_converts_and_writes_the_itunesdb(tmp_path, library):
+    mount = tmp_path / "ipod"; mount.mkdir()
+    gpod.init_ipod(str(mount), "MA450", "Test iPod")
+    dev = devices.probe(mount)
+    assert dev.kind == "ipod" and "Video" in dev.model and "80 GB" in dev.model
+    lib = devices.open_library(dev); lib.load()
+    assert lib.writable and lib.tracks == []
+    t = list(library.values())
+    p = devices.clean_profile({"what": "selected", "artists": ["Band", "Other", "Third"], "playlists": ["Mix"]}, "ipod")
+    sel, pls = devices.select(p, t, {"Mix": [library["Three"], library["Two"]]})
+    st = lib.run_sync(lib.plan_sync(sel, pls, p), profile=p)
+    assert st["added"] == 4 and st["playlists"] == 1 and not st["errors"], st
+    lib.close()
+    lib = devices.open_library(devices.probe(mount)); lib.load()                # read back from the device
+    got = {x["title"]: x for x in lib.tracks}
+    assert got["One"]["suffix"] == "m4a" and got["Four"]["suffix"] == "m4a"     # FLAC and Ogg became AAC
+    assert got["Three"]["suffix"] == "mp3"                                      # MP3 copied as it is
+    assert got["Two"]["sample_rate"] <= 48000                                   # 96 kHz brought down
+    assert got["One"]["artist"] == "Band" and got["One"]["album"] == "Alb" and got["One"]["track_no"] == 1
+    assert got["One"]["rating"] == 4 and abs(got["One"]["duration"] - 2) < 0.3
+    assert all(os.path.exists(x["path"]) for x in lib.tracks)
+    assert [(n, [m["title"] for m in mem]) for n, _r, mem in lib.playlists()] == [("Mix", ["Three", "Two"])]
+    sp = lib.plan_sync(sel, pls, p)
+    assert not sp.add and sp.keep == 4                                          # second sync: nothing to do
+    # removing: only what Hivefi put there, and its playlist when no longer chosen
+    p.update(artists=["Band"], playlists=[], remove=True)
+    sel, pls = devices.select(p, t, {})
+    sp = lib.plan_sync(sel, pls, p)
+    assert sorted(x["title"] for x in sp.remove) == ["Four", "Three"]
+    gone = [x["path"] for x in sp.remove]
+    st = lib.run_sync(sp, profile=p)
+    assert st["removed"] == 2 and not any(os.path.exists(g) for g in gone)
+    assert sorted(x["title"] for x in lib.tracks) == ["One", "Two"] and lib.playlists() == []
+    # by hand: a playlist, then remove a track
+    lib.new_playlist("Faves", [x for x in lib.tracks if x["title"] == "Two"])
+    lib.load()
+    assert [n for n, _r, _m in lib.playlists()] == ["Faves"]
+    lib.remove_playlist(lib.playlists()[0][1]); lib.load()
+    assert lib.playlists() == []
+    lib.remove([x for x in lib.tracks if x["title"] == "One"]); lib.close()
+    lib = devices.open_library(devices.probe(mount)); lib.load()
+    assert [x["title"] for x in lib.tracks] == ["Two"]
+    lib.close()
+
+
+def test_ipod_without_libgpod_is_read_only(tmp_path, monkeypatch):
+    (tmp_path / "ipod" / "iPod_Control" / "Device").mkdir(parents=True)
+    monkeypatch.setattr(gpod, "available", lambda: False)
+    lib = devices.open_library(devices.probe(tmp_path / "ipod"))
+    assert not lib.writable and "libgpod" in lib.why_not and lib.load() == []
+
+
+@need_ffmpeg
+def test_devices_window(win, tmp_path, monkeypatch):
+    from tests.test_gui import wait
+    rb = rockbox(tmp_path)
+    w = win
+    w.cfg.device_folders = [str(rb)]
+    w._devices_changed(force=True)
+    assert [d.kind for d in w._devices] == ["rockbox"]
+    dw = w.open_devices(); wait(500)
+    assert dw.dev and dw.dev.kind == "rockbox" and dw.tabs.isVisible()
+    labels = [dw.info.itemAt(i, dw.info.ItemRole.LabelRole).widget().text() for i in range(dw.info.rowCount())]
+    assert "Rockbox version:" in labels and "Battery:" in labels and "Capacity:" in labels
+    # choose one artist; the choice is remembered for this device
+    dw.r_sel.setChecked(True)
+    lst = dw._lists["Artists"]
+    item = next(lst.item(i) for i in range(lst.count()) if lst.item(i).data(0x0100) == "Local")
+    from PyQt6.QtCore import Qt
+    item.setCheckState(Qt.CheckState.Checked); wait(300)
+    assert w.cfg.devices[dw.dev.uid]["artists"] == ["Local"] and w.cfg.devices[dw.dev.uid]["what"] == "selected"
+    assert "Chosen: 2 tracks" in dw.sel_info.text()
+    dw._sync(dry=False)
+    for _ in range(60):
+        wait(200)
+        if not dw._busy and dw.model.tracks:
+            break
+    assert sorted(t["title"] for t in dw.model.tracks) == ["L1", "L2"]
+    assert (rb / "Music/Local/LA").is_dir()
+    # Send to Device from the track list's menu
+    remote = [t for t in w.db.all_tracks("local")][:1]
+    dw.lib.remove([t for t in dw.model.tracks if t["title"] == remote[0]["title"]]); dw._loaded()
+    w._send_to_device(dw.dev.uid, remote)
+    for _ in range(60):
+        wait(200)
+        if not dw._busy and len(dw.model.tracks) == 2:
+            break
+    assert len(dw.model.tracks) == 2
+    dw.close()
