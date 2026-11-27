@@ -87,9 +87,11 @@ def _heads(painter: QPainter, color: QColor, heads):
 
 
 class _Engine(QIconEngine):
-    def __init__(self, kind: str, accent_when_on: bool = False):
+    """`colors`: an optional dict shared by a group of icons (the player bar's) with "icon" / "accent" colour names
+    that replace the skin's; changing the dict and repainting recolours them all."""
+    def __init__(self, kind: str, accent_when_on: bool = False, colors: dict | None = None):
         super().__init__()
-        self.kind, self.accent_when_on = kind, accent_when_on
+        self.kind, self.accent_when_on, self.colors = kind, accent_when_on, colors
 
     def paint(self, painter, rect, mode, state):
         pal = QApplication.palette()
@@ -97,7 +99,13 @@ class _Engine(QIconEngine):
         role = QPalette.ColorRole.HighlightedText if mode == QIcon.Mode.Selected else QPalette.ColorRole.ButtonText
         if self.accent_when_on and state == QIcon.State.On and mode != QIcon.Mode.Disabled:
             role = QPalette.ColorRole.Link                     # the skin's accent colour
-        draw(painter, QRectF(rect), self.kind, pal.color(group, role))
+        color = pal.color(group, role)
+        own = self.colors or {}
+        if mode != QIcon.Mode.Disabled:
+            key = "accent" if role == QPalette.ColorRole.Link else "icon"
+            if own.get(key):
+                color = QColor(own[key])
+        draw(painter, QRectF(rect), self.kind, color)
 
     def pixmap(self, size, mode, state):
         return self.scaledPixmap(size, mode, state, 1.0)
@@ -111,22 +119,22 @@ class _Engine(QIconEngine):
         return pm
 
     def clone(self):
-        return _Engine(self.kind, self.accent_when_on)
+        return _Engine(self.kind, self.accent_when_on, self.colors)
 
 
-def media_icon(sp) -> QIcon | None:
+def media_icon(sp, colors: dict | None = None) -> QIcon | None:
     """A skin-coloured icon for a QStyle media StandardPixmap, or None for anything else."""
     kind = KINDS.get(sp)
-    return QIcon(_Engine(kind)) if kind else None
+    return QIcon(_Engine(kind, colors=colors)) if kind else None
 
 
-def toggle_icon(kind: str) -> QIcon:
+def toggle_icon(kind: str, colors: dict | None = None) -> QIcon:
     """shuffle / repeat / repeat_one: text colour when off, the skin's accent when the (checkable) button is on."""
-    return QIcon(_Engine(kind, accent_when_on=True))
+    return QIcon(_Engine(kind, accent_when_on=True, colors=colors))
 
 
-def icon(widget, sp) -> QIcon:
-    return media_icon(sp) or widget.style().standardIcon(sp)
+def icon(widget, sp, colors: dict | None = None) -> QIcon:
+    return media_icon(sp, colors) or widget.style().standardIcon(sp)
 
 
 

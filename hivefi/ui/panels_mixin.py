@@ -3,7 +3,7 @@ visualizer + waveform seek bar, lock layout, named layouts, and the session that
 import json
 
 from PyQt6.QtCore import QByteArray, QEvent, QPoint, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QActionGroup, QKeySequence, QShortcut
+from PyQt6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QDockWidget, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
                              QPushButton, QSizePolicy, QSlider, QStyle, QTabBar, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
@@ -38,24 +38,23 @@ class PanelsMixin:
     def _build_toolbars(self):
         S = QStyle.StandardPixmap
         self.toolbars: list[QToolBar] = []
-        # --- controls
-        tb = self._make_toolbar("Controls", "tb_controls", Qt.ToolBarArea.BottomToolBarArea)
-        self.act_prev = tb.addAction(self._icon(S.SP_MediaSkipBackward), "Previous", self.player.previous)
-        self.act_play = tb.addAction(self._icon(S.SP_MediaPlay), "Play/Pause", self.player.toggle)
-        self.act_stop = tb.addAction(self._icon(S.SP_MediaStop), "Stop", self.player.stop)
-        self.act_next = tb.addAction(self._icon(S.SP_MediaSkipForward), "Next", self.player.next)
-        tb.addSeparator()
+        # --- the player bar's parts (arranged by PlayerBar, see _build_player_bar)
+        self._pb_colors: dict = {}                        # the player bar's own icon colours (see set_player_bar)
+
+        def action(sp, text, fn):
+            a = QAction(self._pb_icon(sp), text, self); a.triggered.connect(lambda _c=False: fn()); return a
+        self.act_prev = action(S.SP_MediaSkipBackward, "Previous", self.player.previous)
+        self.act_play = action(S.SP_MediaPlay, "Play/Pause", self.player.toggle)
+        self.act_stop = action(S.SP_MediaStop, "Stop", self.player.stop)
+        self.act_next = action(S.SP_MediaSkipForward, "Next", self.player.next)
         self.btn_shuffle = QPushButton(); self.btn_shuffle.setObjectName("btn_shuffle"); self.btn_shuffle.setCheckable(True)
-        self.btn_shuffle.setIcon(icons.toggle_icon("shuffle")); self.btn_shuffle.setIconSize(QSize(20, 20))
+        self.btn_shuffle.setIcon(icons.toggle_icon("shuffle", self._pb_colors)); self.btn_shuffle.setIconSize(QSize(20, 20))
         self.btn_shuffle.setChecked(self.cfg.shuffle); self.btn_shuffle.toggled.connect(self._set_shuffle)
         self.btn_shuffle.toggled.connect(lambda on: self.btn_shuffle.setToolTip(f"Shuffle: {'on' if on else 'off'}"))
         self.btn_shuffle.setToolTip(f"Shuffle: {'on' if self.cfg.shuffle else 'off'}")
         self.btn_repeat = QPushButton(); self.btn_repeat.setObjectName("btn_repeat"); self.btn_repeat.setCheckable(True)
         self.btn_repeat.setIconSize(QSize(20, 20)); self.btn_repeat.clicked.connect(self._cycle_repeat)
         self._update_repeat_label()
-        tb.addWidget(self.btn_shuffle); tb.addWidget(self.btn_repeat)
-        # --- volume
-        tv = self._make_toolbar("Volume", "tb_volume", Qt.ToolBarArea.BottomToolBarArea)
         vol_icon = self.vol_icon = QLabel(); vol_icon.setToolTip("Mute / unmute")
         vol_icon.setCursor(Qt.CursorShape.PointingHandCursor)
         vol_icon.mousePressEvent = lambda e: e.button() == Qt.MouseButton.LeftButton and self._toggle_mute()
@@ -64,7 +63,6 @@ class PanelsMixin:
         self.vol.setValue(self.cfg.volume); self.vol.valueChanged.connect(self._set_volume)
         self.vol.valueChanged.connect(lambda _v: self._update_vol_icon())
         self._update_vol_icon()
-        tv.addWidget(vol_icon); tv.addWidget(self.vol)
         # --- search
         ts = self._make_toolbar("Search", "tb_search")
         self.search = QLineEdit(); self.search.setPlaceholderText("search"); self.search.setClearButtonEnabled(True)
@@ -84,8 +82,6 @@ class PanelsMixin:
         self.act_list_toggle = tm.addAction("Album and Tracks"); self.act_list_toggle.setCheckable(True)
         self.act_list_toggle.setToolTip("Show the track list grouped by album, with the cover")
         self.act_list_toggle.triggered.connect(lambda on: self._set_list_mode("albums" if on else "details"))
-        # --- seek bar (second row so it can stretch across the window)
-        tk = self._make_toolbar("Seek Bar", "tb_seek", Qt.ToolBarArea.BottomToolBarArea)
         self.lbl_pos = QLabel("0:00"); self.lbl_pos.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.seek = SeekBar(self.cfg.seek_style)
         self.seek.sliderMoved.connect(self.player.seek)
@@ -94,11 +90,147 @@ class PanelsMixin:
         self.btn_heart = QToolButton(); self.btn_heart.setObjectName("btn_heart"); self.btn_heart.setText("♡")
         self.btn_heart.setToolTip("Love / star the playing track"); self.btn_heart.setAutoRaise(True)
         self.btn_heart.clicked.connect(self._heart_clicked)
-        self.act_stop.setVisible(False)                          # MusicBee has no Stop button (Playback → Stop remains)
-        # MusicBee's player bar: [prev play next] [volume] [waveform ........ ] [3:12 / 4:27] [♡]
-        for w in (self.seek, self.lbl_pos, self.lbl_sep, self.lbl_dur, self.btn_heart):
-            tk.addWidget(w)
+        self._build_player_bar()
         self._wave_token = 0
+
+    # ------------------------------------------------------------------ player bar
+    def _build_player_bar(self):
+        """MusicBee's player panel: the controls, in the order set in View → Customize Player Bar, in one full-width
+        toolbar row with the status line on the side facing the library and a grip on that edge to resize it. Only its position (top / bottom) comes from
+        the settings: it is not dragged around in Edit Mode like the other toolbars."""
+        from .playerbar import ArtButton, NowText, PlayerBar
+
+        def tool(act):
+            b = QToolButton(); b.setDefaultAction(act); b.setAutoRaise(True); b.setIconSize(QSize(24, 24)); return b
+
+        def pair(*ws):
+            box = QWidget(); lay = QHBoxLayout(box); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(4)
+            for x in ws:
+                lay.addWidget(x)
+            return box
+        self.pb_art = ArtButton(); self.pb_art.clicked.connect(lambda: self._np_navigate("album", self.player.current))
+        self.pb_now = NowText(); self.pb_now.clicked.connect(lambda: self._np_navigate("album", self.player.current))
+        self.btn_eq = QToolButton(); self.btn_eq.setText("EQ"); self.btn_eq.setAutoRaise(True)
+        self.btn_eq.setToolTip("Show the equalizer"); self.btn_eq.clicked.connect(lambda: self.show_equalizer())
+        parts = {"art": self.pb_art, "nowplaying": self.pb_now, "prev": tool(self.act_prev), "play": tool(self.act_play),
+                 "stop": tool(self.act_stop), "next": tool(self.act_next), "shuffle": self.btn_shuffle,
+                 "repeat": self.btn_repeat, "volume": pair(self.vol_icon, self.vol), "seek": self.seek,
+                 "time": pair(self.lbl_pos, self.lbl_sep, self.lbl_dur), "heart": self.btn_heart, "eq": self.btn_eq}
+        sb = self.statusBar(); sb.setSizeGripEnabled(False)
+        self.player_bar = PlayerBar(sb, parts)
+        self.player_bar.contextRequested.connect(self._player_bar_menu)
+        self.player_bar.heightChosen.connect(
+            lambda h: self.set_player_bar({**self.player_bar_settings(), "height": h}))
+        tb = self.tb_player = self._make_toolbar("Player Bar", "tb_player", Qt.ToolBarArea.BottomToolBarArea)
+        tb.setMovable(False); tb.setFloatable(False)
+        tb.setAllowedAreas(Qt.ToolBarArea.TopToolBarArea | Qt.ToolBarArea.BottomToolBarArea)
+        tb.layout().setContentsMargins(0, 0, 0, 0)
+        tb.addWidget(self.player_bar)
+        self.player_bar.arrange(self.player_bar_settings())
+        self._style_player_bar()
+
+    def _pb_icon(self, sp):
+        return icons.icon(self, sp, getattr(self, "_pb_colors", None))
+
+    def player_bar_settings(self) -> dict:
+        from .playerbar import settings
+        return settings(self.cfg.player_bar)
+
+    def set_player_bar(self, value: dict):
+        """Store and show a new arrangement (the Customize dialog calls this on every change)."""
+        from .playerbar import settings
+        self.cfg.player_bar = settings(value)
+        self.player_bar.arrange(self.cfg.player_bar)
+        self._style_player_bar()
+        self._place_player_bar()
+        self._place_page()
+
+    def _place_player_bar(self):
+        """Put the player bar in the top or bottom toolbar area, as set. Only moves it when it is in the wrong one:
+        moving toolbars about in a restored layout has upset Qt's toolbar layout before (see _place_window_toolbar)."""
+        tb = getattr(self, "tb_player", None)
+        if tb is None:
+            return
+        top = self.player_bar_settings()["position"] == "top"
+        want = Qt.ToolBarArea.TopToolBarArea if top else Qt.ToolBarArea.BottomToolBarArea
+        if self.toolBarArea(tb) == want:
+            return
+        shown = not tb.isHidden()
+        self.removeToolBar(tb)
+        tabs = self.findChild(QToolBar, "tb_tabs")
+        if top and tabs is not None and self.toolBarArea(tabs) == want:
+            self.insertToolBar(tabs, tb); self.insertToolBarBreak(tabs)      # above the tabs, under the menu
+        else:
+            if any(t is not tb and not t.isHidden() and self.toolBarArea(t) == want for t in self.toolbars):
+                self.addToolBarBreak(want)
+            self.addToolBar(want, tb)
+        tb.setVisible(shown)
+
+    def _style_player_bar(self):
+        """Button borders and the bar's own colours (empty = the skin's). Icons are painted from _pb_colors, the rest
+        is a style sheet on the bar, which wins over the skin's application-wide one."""
+        s = self.player_bar_settings()
+        if s["bg_color"] and not s["active_color"]:           # the skin's accent may vanish on the chosen background
+            s = {**s, "active_color": self._readable_on(self.skin_tokens.get("accent", "#4fc3f7"), s["bg_color"])}
+        self._pb_colors.clear()
+        self._pb_colors.update({k: v for k, v in (("icon", s["button_color"]), ("accent", s["active_color"])) if v})
+        self.player_bar.set_style(s, self.skin_tokens)
+        self._update_vol_icon()                                  # a pixmap, not an icon: paint it again
+        self._update_heart()
+
+    @staticmethod
+    def _readable_on(color, bg, gap=90):
+        """`color`, made lighter (dark background) or darker (light one) until it stands out from `bg`."""
+        from PyQt6.QtGui import QColor
+        c, b = QColor(color), QColor(bg)
+        for _ in range(8):
+            if abs(c.lightness() - b.lightness()) >= gap:
+                break
+            c = c.lighter(135) if b.lightness() < 128 else c.darker(135)
+            if c.lightness() in (0, 255):
+                c = QColor("#ffffff" if b.lightness() < 128 else "#000000"); break
+        return c.name()
+
+    def _player_bar_menu(self, gpos):
+        from .playerbar import ITEMS
+        s = self.player_bar_settings()
+        m = QMenu(self)
+        m.addAction("Customize Player Bar…", self.customize_player_bar)
+        m.addSeparator()
+        for key, label in ITEMS.items():
+            if key == "spacer":
+                continue
+            a = m.addAction(label); a.setCheckable(True); a.setChecked(key in s["items"])
+            a.toggled.connect(lambda on, k=key: self._toggle_player_item(k, on))
+        m.addSeparator()
+        a = m.addAction("Status Line"); a.setCheckable(True); a.setChecked(s["status"])
+        a.toggled.connect(lambda on: self.set_player_bar({**self.player_bar_settings(), "status": on}))
+        bm = m.addMenu("Button Borders")
+        from .playerbar import BORDERS
+        for key, label in BORDERS.items():
+            a = bm.addAction(label); a.setCheckable(True); a.setChecked(s["borders"] == key)
+            a.triggered.connect(lambda _c, k=key: self.set_player_bar({**self.player_bar_settings(), "borders": k}))
+        if s["height"]:
+            m.addAction("Automatic Height", lambda: self.set_player_bar({**self.player_bar_settings(), "height": 0}))
+        pos = m.addMenu("Position")
+        for label, key in (("Bottom", "bottom"), ("Top", "top")):
+            a = pos.addAction(label); a.setCheckable(True); a.setChecked(s["position"] == key)
+            a.triggered.connect(lambda _c, k=key: self.set_player_bar({**self.player_bar_settings(), "position": k}))
+        m.exec(gpos)
+
+    def _toggle_player_item(self, key, on):
+        """Right-click menu: show an item (where it sits in the default order) or hide it."""
+        from .playerbar import ITEMS
+        s = self.player_bar_settings(); items = [k for k in s["items"] if k != key]
+        if on:
+            rank = {k: i for i, k in enumerate(ITEMS)}            # ITEMS is in the natural left-to-right order
+            pos = next((i for i, k in enumerate(items) if k != "spacer" and rank.get(k, 99) > rank[key]), len(items))
+            items.insert(pos, key)
+        self.set_player_bar({**s, "items": items})
+
+    def customize_player_bar(self):
+        from .playerbar import PlayerBarDialog
+        PlayerBarDialog(self.player_bar_settings(), self.set_player_bar, self).exec()
 
     def _toggle_mute(self):
         """Click the speaker: mute, click again: back to the volume it had."""
@@ -109,7 +241,7 @@ class PanelsMixin:
 
     def _update_vol_icon(self):
         S = QStyle.StandardPixmap
-        self.vol_icon.setPixmap(self._icon(S.SP_MediaVolumeMuted if self.vol.value() == 0 else S.SP_MediaVolume)
+        self.vol_icon.setPixmap(self._pb_icon(S.SP_MediaVolumeMuted if self.vol.value() == 0 else S.SP_MediaVolume)
                                 .pixmap(18, 18))
 
     def _make_worker(self, fn):
@@ -228,7 +360,7 @@ class PanelsMixin:
                           else F.NoDockWidgetFeatures)
             d.setTitleBarWidget(None if on else QWidget())      # an empty widget hides the title bar
         for tb in self.toolbars:
-            tb.setMovable(on)
+            tb.setMovable(on and tb.objectName() != "tb_player")      # its place is set in Customize Player Bar
         for bar in self.findChildren(QTabBar):                  # tabs of stacked docks
             bar.setMovable(on)
         if hasattr(self, "edit_toolbar"):
@@ -241,9 +373,6 @@ class PanelsMixin:
                 d.customContextMenuRequested.connect(lambda pos, d=d: self._dock_menu(d, pos))
         if hasattr(self, "act_edit") and self.act_edit.isChecked() != on:
             self.act_edit.blockSignals(True); self.act_edit.setChecked(on); self.act_edit.blockSignals(False)
-        if hasattr(self, "btn_edit"):
-            self.btn_edit.blockSignals(True); self.btn_edit.setChecked(on); self.btn_edit.blockSignals(False)
-            self.btn_edit.setText("✎ Editing layout — click to lock" if on else "✎ Edit layout")
         if self.isVisible() and on != was:
             self.statusBar().showMessage("Edit mode: drag panels and toolbars by their grips and title bars, resize "
                                          "them, close or float them. Esc or Done locks the layout." if on
@@ -365,6 +494,11 @@ class PanelsMixin:
             obj = by_key.get(r["key"])
             if obj is None:
                 continue
+            if isinstance(obj, QToolBar) and r["key"] == "tb_player":
+                if r["location"] in ("Top", "Bottom"):
+                    self.set_player_bar({**self.player_bar_settings(), "position": r["location"].lower()})
+                obj.setVisible(bool(r["visible"]))
+                continue
             if isinstance(obj, QToolBar):
                 if r["location"] in self.TB_AREAS:
                     self.addToolBar(self.TB_AREAS[r["location"]], obj)
@@ -390,7 +524,7 @@ class PanelsMixin:
 
     def _apply_layout_snapshot(self, snap):
         self.restoreState(_unb64(snap["state"]), STATE_VERSION)
-        self._place_window_toolbar()
+        self._place_window_toolbar(); self._place_player_bar()
         self._apply_edit_state()                                      # restoreState resets dock features
         self._apply_splits(self.browser_split, snap.get("browser", ""))
 
@@ -420,7 +554,7 @@ class PanelsMixin:
 
     def _apply_builtin_layout(self, name):
         self.restoreState(self._default_state, STATE_VERSION)
-        self._place_window_toolbar()
+        self._place_window_toolbar(); self._place_player_bar()
         docks = (self.dock_artists, self.dock_sources, self.dock_browser, self.dock_tracks, self.dock_np, self.dock_next,
                  self.dock_lyrics, self.dock_info, self.dock_eq, self.dock_vis)
         show = {"Default": (self.dock_artists, self.dock_sources, self.dock_browser, self.dock_tracks),

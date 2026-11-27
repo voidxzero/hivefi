@@ -311,7 +311,7 @@ QTableView {{ selection-background-color: rgba(255,255,255,90); selection-color:
 QHeaderView::section {{ background: transparent; color: {tx}; border-bottom: 1px solid rgba(0,0,0,40); }}
 QTabBar::tab {{ background: rgba(70,85,95,120); color: {tx}; border-radius: 12px; margin: 3px 0 3px 6px; padding: 3px 12px 3px 14px; }}
 QTabBar::tab:selected {{ background: rgba(60,75,88,190); color: #ffffff; }}
-QToolBar#tb_controls, QToolBar#tb_volume, QToolBar#tb_seek {{ background: rgba(255,255,255,70); }}
+QToolBar#tb_player {{ background: rgba(255,255,255,70); }}
 QLineEdit {{ background: rgba(255,255,255,70); border: 0; border-radius: 12px; padding: 3px 10px; color: {tx}; }}
 QMenu {{ background: #cdd6d2; color: {tx}; }}
 QMenuBar::item:selected, QMenu::item:selected {{ background: rgba(60,75,88,160); color: #ffffff; }}

@@ -11,7 +11,7 @@ from PyQt6.QtGui import (QAction, QActionGroup, QColor, QCursor, QDesktopService
                          QPainter, QPixmap, QShortcut)
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QDockWidget, QFileDialog, QInputDialog, QLabel,
                              QLineEdit, QListWidget, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton, QSlider,
-                             QSplitter, QStackedWidget, QStyle, QSystemTrayIcon, QTableView, QToolBar,
+                             QSplitter, QStackedWidget, QStatusBar, QStyle, QSystemTrayIcon, QTableView, QToolBar,
                              QSizePolicy, QTabWidget, QTreeWidget, QTreeWidgetItem, QToolButton, QVBoxLayout, QHBoxLayout, QWidget)
 
 from .. import art, scanner, sync
@@ -199,6 +199,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
             self.restoreGeometry(QByteArray.fromBase64(cfg.geometry.encode()))
         if cfg.state:
             self.restoreState(QByteArray.fromBase64(cfg.state.encode()), STATE_VERSION)
+        self._place_player_bar()
         if cfg.header_state:
             self._restore_header(QByteArray.fromBase64(cfg.header_state.encode()))
             self._sorted_once = True
@@ -221,6 +222,14 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         w.done.connect(lambda _n: (self._restore_session(), self._startup(), self._after_first_load()))
         w.failed.connect(lambda _e: (self.load_source(), self._startup(), self._after_first_load()))
         self._run(w)
+
+    def statusBar(self):
+        """The status line is part of the player bar (above it, or below it when the bar is at the top), so it is
+        never given to QMainWindow, which would keep it pinned to the bottom edge of the window."""
+        sb = self.__dict__.get("_status")
+        if sb is None:
+            sb = self._status = QStatusBar()
+        return sb
 
     # ------------------------------------------------ page tabs (Visualizer, Now Playing)
     def _show_page(self, kind):
@@ -246,7 +255,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         if pg is None:
             return
         top = self.menuBar().geometry().bottom() + 1 if self.menuBar().isVisible() else 0
-        bottom = self.height() - (self.statusBar().height() if self.statusBar().isVisible() else 0)
+        bottom = self.height()                                   # the status line is part of the player bar
         for tb in self.toolbars:
             if not tb.isVisible():
                 continue
@@ -475,10 +484,6 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         self.now_lbl = QLabel(""); self.statusBar().addWidget(self.now_lbl, 1)         # "Artist - Title", as in MusicBee
         self.status_lbl = QLabel(""); self.statusBar().addPermanentWidget(self.status_lbl)
         self.sync_lbl = QLabel(""); self.statusBar().addPermanentWidget(self.sync_lbl)
-        self.btn_edit = QPushButton("✎ Edit layout"); self.btn_edit.setCheckable(True); self.btn_edit.setFlat(True)
-        self.btn_edit.setToolTip("Unlock the layout to move, float, tab or close panels (Ctrl+Shift+E); resizing always works")
-        self.btn_edit.toggled.connect(self._set_edit_mode)
-        self.statusBar().addPermanentWidget(self.btn_edit)
 
         for key in (Qt.Key.Key_MediaTogglePlayPause, Qt.Key.Key_MediaPlay):
             QShortcut(QKeySequence(key), self, self.player.toggle)
@@ -564,6 +569,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         self.act_edit.setChecked(self.edit_mode); self.act_edit.toggled.connect(self._set_edit_mode)
         pm.addAction("Reset Layout", self._reset_layout)
         self.layout_menu = v.addMenu("Layouts"); self.layout_menu.aboutToShow.connect(self._build_layout_menu)
+        v.addAction("Customize Player Bar…", self.customize_player_bar)
         sm = v.addMenu("Seek Bar Style"); sg = QActionGroup(self)
         for key, label in SEEK_STYLES.items():
             a = sm.addAction(label); a.setCheckable(True); a.setChecked(key == self.cfg.seek_style); sg.addAction(a)
@@ -628,7 +634,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         P.skipped.connect(self._on_skipped)
         P.trackChanged.connect(self._on_track)
         P.stateChanged.connect(lambda pl: self.act_play.setIcon(
-            self._icon(QStyle.StandardPixmap.SP_MediaPause if pl else QStyle.StandardPixmap.SP_MediaPlay)))
+            self._pb_icon(QStyle.StandardPixmap.SP_MediaPause if pl else QStyle.StandardPixmap.SP_MediaPlay)))
         P.positionChanged.connect(self._on_pos)
         P.durationChanged.connect(self._on_dur)
         P.queueChanged.connect(self._on_queue_changed)
@@ -875,7 +881,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
     def _on_stream_title(self, title):
         cur = self.player.current
         if cur and cur["source"] == "radio":
-            self.np_panel.set_stream_title(title)
+            self.np_panel.set_stream_title(title); self.pb_now.set_stream_title(title)
             self.setWindowTitle(f'{title} — {cur["title"]}')
             self.statusBar().showMessage(f"♪ {title}", 8000)
             self._notify_track(cur, title=title)
@@ -1114,12 +1120,14 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         self.np_panel.set_track(t, self._np_context())
         if not t:
             self.setWindowTitle("Hivefi"); self.now_lbl.setText(""); self.mini.art.set_art(None)
+            self.pb_now.set_track(None); self.pb_art.set_art(None)
             self.seek.set_peaks(None); return
         self._refresh_lyrics()
         self._update_heart(); self._update_status()
         self._load_waveform(t)
         self.setWindowTitle(f'{t["artist"]} – {t["title"]}')
         self.now_lbl.setText(f'{t["artist"]} - {t["title"]}')
+        self.pb_now.set_track(t)
         self._art_token += 1
         token, tcopy, api = self._art_token, dict(t), self.api
         w = Worker(lambda _p: art.get_art(tcopy, api, 440), self)
@@ -1132,6 +1140,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         ok = bool(data) and pm.loadFromData(data)
         self.np_panel.art.set_art(pm if ok else None)
         self.mini.art.set_art(pm if ok else None)
+        self.pb_art.set_art(pm if ok else None)
         self._last_cover = pm if ok else None
         if self.skin_tokens.get("glow"):
             self.update()
@@ -1178,7 +1187,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
 
     def _update_repeat_label(self):
         mode = self.cfg.repeat
-        self.btn_repeat.setIcon(icons.toggle_icon("repeat_one" if mode == "one" else "repeat"))
+        self.btn_repeat.setIcon(icons.toggle_icon("repeat_one" if mode == "one" else "repeat", self._pb_colors))
         self.btn_repeat.setChecked(mode != "off")                 # lit in the accent colour while repeating
         self.btn_repeat.setToolTip({"off": "Repeat: off", "all": "Repeat: all", "one": "Repeat: one"}[mode])
 
@@ -2155,6 +2164,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         if self.edit_mode:
             self._style_edit_mode(True)                          # the dashed frame follows the skin's accent
         self._update_vol_icon()                                  # a QLabel: repaint in the new skin's colours
+        self._style_player_bar()                                 # its borders follow the skin unless coloured
         self.model.playing_color = self.skin_tokens["accent"]
         self.model.set_playing(self.model.playing_id)
         flat = self.skin_tokens.get("style") == "musicbee"
@@ -2163,7 +2173,6 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         self.album_view.see_through = self.grid.rounded; self.album_view.viewport().update()
         self.update()
         self.grid.set_placeholder_color(QColor(self.skin_tokens["button"]))
-        self.btn_edit.setVisible(not flat)                       # MusicBee has no such button: it is in View → Panels
         self._refresh_grid()
 
     # ------------------------------------------------ tray / mini player / sleep

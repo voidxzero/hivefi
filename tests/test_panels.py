@@ -191,16 +191,16 @@ def test_visualizer_chain_options():
 def test_panels_layout_and_lock(win):
     w = win
     names = {tb.objectName() for tb in w.toolbars}
-    assert {"tb_controls", "tb_seek", "tb_volume", "tb_search", "tb_mode"} <= names
+    assert {"tb_player", "tb_search", "tb_mode"} <= names
     assert w.seek.parent() is not None and w.dock_vis.windowTitle() == "Visualizer"
-    # panels can be moved: put the seek bar toolbar at the bottom and the controls on the left
-    w.addToolBar(Qt.ToolBarArea.BottomToolBarArea, next(t for t in w.toolbars if t.objectName() == "tb_seek"))
-    w.addToolBar(Qt.ToolBarArea.LeftToolBarArea, next(t for t in w.toolbars if t.objectName() == "tb_controls"))
-    assert w.toolBarArea(next(t for t in w.toolbars if t.objectName() == "tb_seek")) == Qt.ToolBarArea.BottomToolBarArea
+    # toolbars can be moved: put the view mode toolbar at the bottom
+    w.addToolBar(Qt.ToolBarArea.BottomToolBarArea, next(t for t in w.toolbars if t.objectName() == "tb_mode"))
+    assert w.toolBarArea(next(t for t in w.toolbars if t.objectName() == "tb_mode")) == Qt.ToolBarArea.BottomToolBarArea
     # edit mode off (the default): nothing can be moved
     assert not w.edit_mode
     w._set_edit_mode(True)
-    assert all(tb.isMovable() for tb in w.toolbars) and w.dock_sources.titleBarWidget() is None
+    assert all(tb.isMovable() for tb in w.toolbars if tb is not w.tb_player) and w.dock_sources.titleBarWidget() is None
+    assert not w.tb_player.isMovable()                                 # placed by Customize Player Bar, not dragged
     w._set_edit_mode(False)
     assert all(not tb.isMovable() for tb in w.toolbars) and w.dock_sources.titleBarWidget() is not None
     from PyQt6.QtWidgets import QDockWidget
@@ -213,7 +213,7 @@ def test_panels_layout_and_lock(win):
     w._apply_builtin_layout("Minimal")
     assert not w.dock_sources.isVisible()
     w._apply_layout_snapshot(w.cfg.layouts["mine"])
-    assert w.toolBarArea(next(t for t in w.toolbars if t.objectName() == "tb_seek")) == Qt.ToolBarArea.BottomToolBarArea
+    assert w.toolBarArea(next(t for t in w.toolbars if t.objectName() == "tb_mode")) == Qt.ToolBarArea.BottomToolBarArea
     w._apply_builtin_layout("Everything")
     assert w.dock_vis.toggleViewAction().isChecked() and w.dock_sources.toggleViewAction().isChecked()
 
@@ -470,24 +470,24 @@ def test_edit_bar_revert_and_dock_menu(win, monkeypatch):
     w = win
     w.show(); wait(200)
     assert not w.edit_toolbar.isVisible() and w.styleSheet() == ""
-    w.btn_edit.setChecked(True); wait(100)
+    w.act_edit.setChecked(True); wait(100)
     assert w.edit_toolbar.isVisible() and "dashed" in w.styleSheet()                 # visible cue while editing
     texts = {b.text() for b in w.edit_bar.findChildren(__import__("PyQt6.QtWidgets", fromlist=["QPushButton"]).QPushButton)}
     assert {"Panels ▾", "Save layout…", "Reset", "Revert", "Done"} <= texts
     # edit things: move a toolbar, hide a panel, pop out the track list
-    area0 = w.toolBarArea(next(t for t in w.toolbars if t.objectName() == "tb_seek"))
-    w.addToolBar(Qt.ToolBarArea.TopToolBarArea, next(t for t in w.toolbars if t.objectName() == "tb_seek"))
+    area0 = w.toolBarArea(next(t for t in w.toolbars if t.objectName() == "tb_mode"))
+    w.addToolBar(Qt.ToolBarArea.BottomToolBarArea, next(t for t in w.toolbars if t.objectName() == "tb_mode"))
     w.dock_sources.hide(); w.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, w.dock_tracks); wait(100)
     assert not w.dock_sources.isVisible()
     w._set_edit_mode(True)                                                           # already on: must NOT re-snapshot
     w._revert_layout(); wait(200)
-    assert w.toolBarArea(next(t for t in w.toolbars if t.objectName() == "tb_seek")) == area0
+    assert w.toolBarArea(next(t for t in w.toolbars if t.objectName() == "tb_mode")) == area0
     assert w.dock_sources.isVisible() and w.dockWidgetArea(w.dock_tracks) == Qt.DockWidgetArea.RightDockWidgetArea
     assert w.edit_mode                                                               # reverting does not leave edit mode
     # the Panels menu lists every panel and toolbar
     pm = w.edit_bar.findChildren(QMenu)[0]; pm.aboutToShow.emit()
     names = {a.text().replace("&", "") for a in pm.actions()}
-    assert {"Sources", "Library Browser", "Track List", "Visualizer", "Seek Bar", "Controls"} <= names
+    assert {"Sources", "Library Browser", "Track List", "Visualizer", "Player Bar"} <= names
     # right-click menu of a panel's title bar
     seen = {}
     def fake_exec(self, *a):
@@ -539,13 +539,13 @@ def test_panel_editor_in_preferences(win):
     cell("Track Info", 3).setCurrentIndex(cell("Track Info", 3).findText("Lyrics"))
     cell("Visualizer", 2).setCurrentText("Floating"); cell("Visualizer", 1).findChild(QCheckBox).setChecked(True)
     assert not cell("Visualizer", 3).isEnabled()                       # floating panels cannot be tabs
-    cell("Seek Bar", 2).setCurrentText("Bottom")
+    cell("Player Bar", 2).setCurrentText("Top")
     tab.apply_to_window(); wait(300)
     assert not w.dock_sources.isVisible()
     assert w.dockWidgetArea(w.dock_lyrics) == Qt.DockWidgetArea.LeftDockWidgetArea
     assert w.dock_info in w.tabifiedDockWidgets(w.dock_lyrics)
     assert w.dock_vis.isFloating() and w.dock_vis.isVisible()
-    assert w.toolBarArea(next(t for t in w.toolbars if t.objectName() == "tb_seek")) == Qt.ToolBarArea.BottomToolBarArea
+    assert w.toolBarArea(w.tb_player) == Qt.ToolBarArea.TopToolBarArea and w.cfg.player_bar["position"] == "top"
     # the table re-reads the window afterwards, and untouched panels were not re-docked
     assert cell_by(tab, "Lyrics", 2).currentText() == "Left" and cell_by(tab, "Visualizer", 2).currentText() == "Floating"
     tracks_area = w.dockWidgetArea(w.dock_tracks)

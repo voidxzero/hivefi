@@ -100,6 +100,7 @@ class Config:
     write_ratings: bool = False          # also store star ratings in local files' tags
     server_folders: list = field(default_factory=list)   # Subsonic music-folder ids to sync ([] = all libraries)
     server_folder_names: dict = field(default_factory=dict)   # id -> name of the server's libraries (last seen)
+    player_bar: dict = field(default_factory=dict)    # position, items, height, status, borders, colours; see ui/playerbar
     seek_style: str = "waveform"         # slider | bar | waveform | wave_line
     waveform_remote: bool = False        # also analyse streamed (server) tracks for the waveform: downloads the track
     vis_style: str = "bars"              # bars | mirror | line | radial | spectrogram | vu

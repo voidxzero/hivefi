@@ -54,7 +54,8 @@ class PanelsTab(QWidget):
             cell = QWidget(); cl = QHBoxLayout(cell); cl.setContentsMargins(12, 0, 0, 0); cl.addWidget(show)
             self.table.setCellWidget(r, 1, cell)
             loc = QComboBox()
-            locs = self.LOCATIONS if s["kind"] == "dock" else ["Top", "Bottom", "Left", "Right"]
+            locs = (self.LOCATIONS if s["kind"] == "dock" else ["Top", "Bottom"] if s["key"] == "tb_player"
+                    else ["Top", "Bottom", "Left", "Right"])
             loc.addItems(locs); loc.setCurrentText(s["location"] if s["location"] in locs else locs[0])
             self.table.setCellWidget(r, 2, loc)
             tab = QComboBox(); tab.addItem("—", "")
