@@ -425,18 +425,29 @@ class AlbumGrid(QListWidget):
             self._expanding = False
 
     def _expand_now(self, key, scroll):
-        if self._spacer is not None:
-            sp, self._spacer = self._spacer, None
-            self.takeItem(self.row(sp))
+        old, self._spacer = self._spacer, None
         self._open_key = key if key in self._items else None
         if self._open_key is None:
+            if old is not None:
+                self.takeItem(self.row(old))
             self.panel.hide(); self._timer.start()
             return
+        sb = self.verticalScrollBar(); top = sb.value()
+        if old is not None:
+            # The old band stays until the new one is in, squeezed to no width but keeping its height: taking it
+            # out first let the albums fit, the scroll bar went away (scroll position back to the top), the view
+            # got wider, which reopened the band, which brought the bar back... round and round.
+            old.setSizeHint(QSize(0, old.sizeHint().height()))
         it = self._items[key]
         self.doItemsLayout()
         y = self.visualItemRect(it).y(); last = self.row(it)
-        while last + 1 < self.count() and self.visualItemRect(self.item(last + 1)).y() == y:
-            last += 1
+        nxt = last + 1
+        while nxt < self.count():
+            if self.item(nxt) is not old:
+                if self.visualItemRect(self.item(nxt)).y() != y:
+                    break
+                last = nxt
+            nxt += 1
         icon = it.icon()
         cover = None if icon.cacheKey() == self.placeholder.cacheKey() else icon.pixmap(ICON * 2, ICON * 2)
         if self.panel.tracks[:1] != self.album_tracks(it)[:1] or self.panel.cover is None:
@@ -444,9 +455,13 @@ class AlbumGrid(QListWidget):
         w = self.viewport().width()
         sp = QListWidgetItem(); sp.setFlags(Qt.ItemFlag.NoItemFlags); sp.setSizeHint(QSize(w, self.panel.height_for(w)))
         self.insertItem(last + 1, sp); self._spacer = sp
+        if old is not None:
+            self.takeItem(self.row(old))
         self.doItemsLayout()
         if scroll:
             self.scrollToItem(sp); self.scrollToItem(it)      # the band in view, but the album itself first
+        else:
+            sb.setValue(top)                                  # reopened in place (resize): stay where the user was
         self.panel.notch_x = self.visualItemRect(it).center().x()
         self._place_panel(); self.panel.show(); self.panel.update()
         # the cover at full size (the tile only has a small one)
