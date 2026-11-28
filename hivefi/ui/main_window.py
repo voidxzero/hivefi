@@ -1888,6 +1888,30 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         if win is not None and win.isVisible() and not win._busy and (new or len(old) != len(self._devices)):
             win.refresh_devices()
 
+    def record_outside_plays(self, plays):
+        """Plays that happened on a device: [(library track, count, time of the last one)]. They count like plays
+        here (play count, history) and are scrobbled where scrobbling is on, at the time they happened."""
+        total, lb, lf, sub = 0, False, False, False
+        for t, count, when in plays:
+            step = float(t.get("duration") or 0) or 180.0
+            times = [when - i * step for i in range(count)]      # only the last time is known: earlier ones before it
+            self.db.add_plays(t["id"], times)
+            fresh = self.db.track(t["id"]) or {}
+            t["play_count"], t["last_played"] = fresh.get("play_count", 0), fresh.get("last_played", 0)
+            self.model.update_track(t["id"], play_count=t["play_count"], last_played=t["last_played"])
+            for x in times:
+                if self.cfg.listenbrainz_token and listenbrainz.queue_listen(self.db, t, x):
+                    lb = True
+                if self.cfg.lastfm_connected and lastfm.queue_listen(self.db, t, x):
+                    lf = True
+                if t["source"] == "remote" and self.cfg.scrobble and self.api:
+                    self.db.queue_op("scrobble", {"id": t["remote_id"], "time_ms": int(x * 1000)}); sub = True
+            total += count
+        if lb: self._lb_flush()
+        if lf: self._lf_flush()
+        if sub: self._kick_flush()
+        return total
+
     def open_devices(self, _checked=False):
         from .devices_dialog import DevicesWindow
         if self._devices_win is None:

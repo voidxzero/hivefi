@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -295,7 +296,8 @@ def eject(dev: Device) -> tuple[bool, str]:
 def default_profile(kind) -> dict:
     return {"what": "all", "artists": [], "albums": [], "genres": [], "playlists": [],
             "fmt": IPOD_DEFAULT_FMT if kind == "ipod" else None, "convert": "needed", "remove": False,
-            "music_dir": "Music", "pattern": organizer.DEFAULT_PATTERN, "server": False, "playlists_too": True}
+            "music_dir": "Music", "pattern": organizer.DEFAULT_PATTERN, "server": False, "playlists_too": True,
+            "import_plays": True}
 
 
 def clean_profile(raw, kind) -> dict:
@@ -312,7 +314,7 @@ def clean_profile(raw, kind) -> dict:
             p[k] = v if v in CONVERT else "needed"
         elif k == "what":
             p[k] = v if v in ("all", "selected") else "all"
-        elif k in ("remove", "server", "playlists_too"):
+        elif k in ("remove", "server", "playlists_too", "import_plays"):
             p[k] = bool(v)
         elif k in ("music_dir", "pattern"):
             p[k] = str(v).strip().strip("/") if k == "music_dir" else (str(v) or organizer.DEFAULT_PATTERN)
@@ -632,9 +634,10 @@ class IpodLibrary(DeviceLibrary):
     def manifest(self) -> dict:
         try:
             m = json.loads(self._man_path().read_text())
-            return {"tracks": dict(m.get("tracks", {})), "playlists": list(m.get("playlists", []))}
+            return {"tracks": dict(m.get("tracks", {})), "playlists": list(m.get("playlists", [])),
+                    "plays_seen": dict(m.get("plays_seen", {})), "plays_reset": bool(m.get("plays_reset", True))}
         except (OSError, ValueError):
-            return {"tracks": {}, "playlists": []}
+            return {"tracks": {}, "playlists": [], "plays_seen": {}, "plays_reset": True}
 
     def _write_manifest(self, m):
         p = self._man_path()
@@ -666,9 +669,12 @@ class IpodLibrary(DeviceLibrary):
             self.db = None
 
     def _save(self, man=None):
+        """Write the iPod database. That also empties the iPod's play counter, so plays not imported before are gone
+        (the Devices window imports them as soon as the iPod is read)."""
         self.db.save()
-        if man is not None:
-            self._write_manifest(man)
+        man = man if man is not None else self.manifest()
+        man["plays_reset"] = True
+        self._write_manifest(man)
 
     def remove(self, tracks) -> list:
         man = self.manifest()
@@ -858,6 +864,48 @@ class IpodLibrary(DeviceLibrary):
     def send(self, tracks, profile, api=None, progress=None, cancelled=lambda: False) -> dict:
         p = dict(profile, remove=False)
         return self.run_sync(self.plan_sync([t for t in tracks if usable(t, p)], {}, p), api, progress, cancelled, p)
+
+    # --- play counts ---
+    # The iPod counts plays in a 'Play Counts' file that libgpod reads (recent_plays) and empties when it next writes
+    # the database. So: find the new plays, add them to the library, then write the iPod database (ack_plays).
+    # Each import is also noted in the manifest, so plays are never counted twice even if that last write fails.
+    def new_plays(self, library_tracks) -> list:
+        """[(library track, number of new plays, time of the last one)] for tracks played on the iPod since the
+        last time its database was written. Tracks that are not in the library are skipped."""
+        man = self.manifest()
+        done = man.get("plays_seen", {}) if not man.get("plays_reset", True) else {}
+        by_key = {lib_key(t): t for t in library_tracks}
+        by_tags = {}
+        for t in library_tracks:
+            by_tags.setdefault(self._match_key(t), t)
+        ipod_to_key = {v.get("ipod_path"): k for k, v in man["tracks"].items()}
+        now = time.time()
+        out = []
+        for t in self.tracks:
+            n = int(t.get("recent_plays") or 0)
+            prev = done.get(t["ipod_path"])
+            if prev:                     # the last write did not empty the counter: those plays are counted already
+                n -= int(prev[0])
+            if n <= 0:
+                continue
+            lt = by_key.get(ipod_to_key.get(t["ipod_path"])) or by_tags.get(self._match_key(t))
+            if lt is not None and lt.get("id"):
+                out.append((lt, n, min(float(t.get("last_played") or now), now) or now, t["ipod_path"]))
+        return out
+
+    def ack_plays(self, imported):
+        """After the plays are in the library: remember them and write the iPod database, which empties its counter."""
+        man = self.manifest()
+        old = man.get("plays_seen", {}) if not man.get("plays_reset", True) else {}
+        by_path = {t["ipod_path"]: t for t in self.tracks}
+        seen = {path: [int(by_path.get(path, {}).get("recent_plays") or 0)] for path in old}
+        for _lt, _n, _when, path in imported:
+            seen[path] = [int(by_path.get(path, {}).get("recent_plays") or 0)]
+        man.update(plays_seen=seen, plays_reset=False)
+        self._write_manifest(man)              # noted before the write, in case the write fails half way
+        self._save(man)
+        for t in self.tracks:
+            t["recent_plays"] = 0
 
 
 def C_addr(ptr) -> int:

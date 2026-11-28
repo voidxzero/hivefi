@@ -246,7 +246,8 @@ class ITunesDB:
                     genre=_s(c.genre), composer=_s(c.composer), year=c.year, track_no=c.track_nr, disc_no=c.cd_nr or 1,
                     duration=c.tracklen / 1000, size=c.size, bitrate=c.bitrate, sample_rate=sr,
                     filetype=_s(c.filetype), rating=round(c.rating / 20), play_count=c.playcount,
-                    ipod_path=_s(c.ipod_path), last_played=c.time_played, date_added=c.time_added)
+                    ipod_path=_s(c.ipod_path), last_played=c.time_played, date_added=c.time_added,
+                    recent_plays=c.recent_playcount)
 
     # --- changing ---
     def add_track(self, src: str, meta: dict, artwork: bytes | None = None) -> PT:

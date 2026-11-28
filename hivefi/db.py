@@ -238,6 +238,19 @@ class Database:
         if t:
             self._patch([tid], play_count=t["play_count"], last_played=now)
 
+    def add_plays(self, tid, times):
+        """Plays that happened elsewhere (an iPod): counted, logged at their times, last_played kept the newest."""
+        times = sorted(float(x) for x in times)
+        if not times:
+            return
+        self.conn.execute("UPDATE tracks SET play_count=play_count+?, last_played=MAX(COALESCE(last_played, 0), ?) "
+                          "WHERE id=?", (len(times), times[-1], tid))
+        self.conn.executemany("INSERT INTO plays(track_id, played_at) VALUES(?, ?)", [(tid, x) for x in times])
+        self.conn.commit()
+        t = self.track(tid)
+        if t:
+            self._patch([tid], play_count=t["play_count"], last_played=t["last_played"])
+
     # ---- playlists ----------------------------------------------------
     def playlists(self):
         return [dict(r) for r in self.conn.execute("SELECT * FROM playlists ORDER BY name COLLATE NOCASE")]

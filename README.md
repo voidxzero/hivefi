@@ -105,6 +105,8 @@ they are mounted.
   space. Formats the player can't play are converted (an iPod gets AAC, ALAC or MP3; anything over 48 kHz is brought
   down), and you can choose to convert all lossless files to save space. Removing music that is no longer chosen only
   ever touches what Hivefi put there.
+- **Play counts come back from an iPod:** songs played on it count as plays in the library (play count, history and
+  last played, at the time they were played) and are scrobbled to Navidrome, Last.fm and ListenBrainz where that is on.
 - **Rockbox** players (any model) are plain files and need nothing extra; update the database on the player afterwards.
   **iPods with Apple's firmware** need [libgpod](https://sourceforge.net/projects/gtkpod/) (`./install.sh --deps`
   installs it) to read and write the iTunesDB, with album art.
@@ -122,4 +124,4 @@ Config: `~/.config/hivefi/config.json` (mode 0600, holds the server password). L
 
 ## Not done yet
 
-DSD, room-correction convolution, CD ripping, MusicBrainz auto-tagging, and copying play counts back from an iPod.
+DSD, room-correction convolution, CD ripping, MusicBrainz auto-tagging, and play counts from Rockbox players.

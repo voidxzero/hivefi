@@ -229,6 +229,9 @@ class DevicesWindow(QDialog):
         self.o_dir = QLineEdit(); self.o_dir.setPlaceholderText("the top of the device")
         self.o_server = QCheckBox("Include server (Navidrome) tracks (they are downloaded)")
         self.o_pls = QCheckBox("Put the checked playlists on the device too")
+        self.o_plays = QCheckBox("Copy play counts from the iPod into the library (and scrobble them)")
+        self.o_plays.setToolTip("Songs played on the iPod count as plays here, at the time they were played, as soon "
+                                "as the iPod is read")
         self.o_remove = QCheckBox("Remove music an earlier sync put there that is no longer chosen")
         self.o_remove.setToolTip("Only what Hivefi itself put on the device is ever removed by a sync")
         self.l_dir = QLabel("Music folder")
@@ -236,12 +239,12 @@ class DevicesWindow(QDialog):
         opts.addWidget(QLabel("to"), 0, 2); opts.addWidget(self.o_fmt, 0, 3)
         opts.addWidget(self.l_dir, 1, 0); opts.addWidget(self.o_dir, 1, 1, 1, 3)
         opts.addWidget(self.o_server, 2, 0, 1, 4); opts.addWidget(self.o_pls, 3, 0, 1, 4)
-        opts.addWidget(self.o_remove, 4, 0, 1, 4)
+        opts.addWidget(self.o_remove, 4, 0, 1, 4); opts.addWidget(self.o_plays, 5, 0, 1, 4)
         opts.setColumnStretch(3, 1)
         for sig in (self.o_fmt.currentIndexChanged, self.o_conv.currentIndexChanged):
             sig.connect(self._profile_changed)
         self.o_dir.editingFinished.connect(self._profile_changed)
-        for c in (self.o_server, self.o_pls, self.o_remove):
+        for c in (self.o_server, self.o_pls, self.o_remove, self.o_plays):
             c.toggled.connect(self._profile_changed)
         self.sel_info = QLabel(); self.sel_info.setWordWrap(True)
         self.b_preview = QPushButton("Preview"); self.b_preview.clicked.connect(lambda: self._sync(dry=True))
@@ -312,6 +315,21 @@ class DevicesWindow(QDialog):
             self.status.setText("")
         self.music_info.setText(f"{len(self.lib.tracks)} tracks, {fmt_size(self.lib.music_bytes)}")
         self._fill_playlists(); self._fill_summary()
+        if _tracks is not None:                              # just read from the device
+            QTimer.singleShot(0, self._import_plays)
+
+    def _import_plays(self):
+        """Plays counted on the iPod since it was last written go into the library first: any later write (a sync,
+        a removal) empties the iPod's counter."""
+        if not (self.lib and hasattr(self.lib, "new_plays") and self._profile.get("import_plays")) or self._busy:
+            return
+        new = self.lib.new_plays(self.main._tracks())
+        if not new:
+            return
+        n = self.main.record_outside_plays([(t, c, when) for t, c, when, _p in new])
+        msg = f"Copied {n} play(s) of {len(new)} track(s) from the iPod into the library."
+        self._start(lambda _p: self.lib.ack_plays(new), lambda _r: (self.status.setText(msg), self._loaded()),
+                    "Updating the iPod's play counter…")
 
     def _fill_summary(self):
         d = self.dev
@@ -442,7 +460,7 @@ class DevicesWindow(QDialog):
     def _fill_sync(self):
         p, kind = self._profile, self.dev.kind
         tracks, pls = self._library()
-        for b in (self.r_all, self.o_fmt, self.o_conv, self.o_dir, self.o_server, self.o_pls, self.o_remove):
+        for b in (self.r_all, self.o_fmt, self.o_conv, self.o_dir, self.o_server, self.o_pls, self.o_remove, self.o_plays):
             b.blockSignals(True)
         (self.r_all if p["what"] == "all" else self.r_sel).setChecked(True)
         self.o_fmt.clear()
@@ -461,7 +479,8 @@ class DevicesWindow(QDialog):
         self.o_dir.setVisible(kind == "rockbox"); self.l_dir.setVisible(kind == "rockbox")
         self.o_server.setChecked(p["server"]); self.o_server.setVisible(any(t.get("source") == "remote" for t in tracks))
         self.o_pls.setChecked(p["playlists_too"]); self.o_remove.setChecked(p["remove"])
-        for b in (self.r_all, self.o_fmt, self.o_conv, self.o_dir, self.o_server, self.o_pls, self.o_remove):
+        self.o_plays.setChecked(p["import_plays"]); self.o_plays.setVisible(kind == "ipod")
+        for b in (self.r_all, self.o_fmt, self.o_conv, self.o_dir, self.o_server, self.o_pls, self.o_remove, self.o_plays):
             b.blockSignals(False)
 
         tracks = [t for t in tracks if devices.usable(t, dict(p, server=True))]
@@ -507,6 +526,7 @@ class DevicesWindow(QDialog):
         p.update(what="all" if self.r_all.isChecked() else "selected", fmt=self.o_fmt.currentData(),
                  convert=self.o_conv.currentData() or "needed", music_dir=self.o_dir.text().strip().strip("/"),
                  server=self.o_server.isChecked(), playlists_too=self.o_pls.isChecked(), remove=self.o_remove.isChecked(),
+                 import_plays=self.o_plays.isChecked(),
                  artists=self._checked("Artists"), albums=self._checked("Albums"), genres=self._checked("Genres"),
                  playlists=self._checked("Playlists"))
         if self.dev.kind == "rockbox" and p["convert"] != "needed" and not p["fmt"]:

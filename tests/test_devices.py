@@ -232,3 +232,103 @@ def test_devices_window(win, tmp_path, monkeypatch):
             break
     assert len(dw.model.tracks) == 2
     dw.close()
+
+
+def _play_counts(mount, counts, when):
+    """Write iPod_Control/iTunes/Play Counts as the iPod does: one entry per iTunesDB track, in its order."""
+    import struct
+    mac = int(when) + 2082844800                                   # seconds since 1904
+    body = b"".join(struct.pack("<IIII", n, mac if n else 0, 0, 0) for n in counts)
+    hdr = b"mhdp" + struct.pack("<III", 0x60, 0x10, len(counts)) + b"\0" * (0x60 - 16)
+    (Path(mount) / "iPod_Control" / "iTunes" / "Play Counts").write_bytes(hdr + body)
+
+
+@need_ffmpeg
+@need_gpod
+def test_ipod_play_counts_come_back_once(tmp_path, library):
+    import time
+    mount = tmp_path / "ipod"; mount.mkdir()
+    gpod.init_ipod(str(mount), "MA450", "Test iPod")
+    t = list(library.values())
+    for i, x in enumerate(t, 1):
+        x["id"] = i
+    lib = devices.open_library(devices.probe(mount)); lib.load()
+    p = devices.clean_profile({"what": "selected", "artists": ["Band", "Other"]}, "ipod")
+    lib.run_sync(lib.plan_sync(devices.select(p, t, {})[0], {}, p), profile=p)
+    order = [x["title"] for x in lib.tracks]
+    lib.close()
+    _play_counts(mount, [3 if n == "One" else 1 if n == "Three" else 0 for n in order], time.time() - 3600)
+    lib = devices.open_library(devices.probe(mount)); lib.load()
+    new = {lt["title"]: (n, when) for lt, n, when, _p in lib.new_plays(t)}
+    assert {k: v[0] for k, v in new.items()} == {"One": 3, "Three": 1}
+    assert all(w <= time.time() for _n, w in new.values())
+    # the write after the import fails: next time only plays on top of those are new
+    m = lib.manifest(); m.update(plays_seen={x["ipod_path"]: [3] for x in lib.tracks if x["title"] == "One"},
+                                 plays_reset=False)
+    lib._write_manifest(m)
+    assert {lt["title"]: n for lt, n, _w, _p in lib.new_plays(t)} == {"Three": 1}
+    m.update(plays_seen={}, plays_reset=True); lib._write_manifest(m)
+    lib.ack_plays(lib.new_plays(t)); lib.close()                   # writing the database empties the counter
+    assert not (mount / "iPod_Control/iTunes/Play Counts").exists()
+    lib = devices.open_library(devices.probe(mount)); lib.load()
+    assert lib.new_plays(t) == []
+    assert {x["title"]: x["play_count"] for x in lib.tracks}["One"] == 3     # the iPod keeps its own total
+    lib.close()
+
+
+def test_add_plays_counts_and_logs(tmp_path):
+    from hivefi.db import Database
+    db = Database(tmp_path / "l.db")
+    db.upsert_track("/a.mp3", "local", path="/a.mp3", title="A", artist="B", play_count=2, last_played=500.0)
+    db.commit()
+    tid = db.all_tracks()[0]["id"]
+    db.add_plays(tid, [300.0, 100.0, 200.0])
+    t = db.track(tid)
+    assert t["play_count"] == 5 and t["last_played"] == 500.0              # an older play does not move last played
+    db.add_plays(tid, [900.0])
+    assert db.track(tid)["last_played"] == 900.0 and len(db.plays_since(0)) == 4
+
+
+@need_ffmpeg
+def test_outside_plays_count_in_the_window(win):
+    w = win
+    t = w.db.all_tracks("local")[0]
+    before = t.get("play_count") or 0
+    assert w.record_outside_plays([(t, 2, 1_700_000_000.0)]) == 2
+    assert w.db.track(t["id"])["play_count"] == before + 2
+    assert sorted(x for i, x in w.db.plays_since(0) if i == t["id"])[-1] == 1_700_000_000.0
+
+
+@need_ffmpeg
+@need_gpod
+def test_devices_window_imports_ipod_plays(win, tmp_path):
+    import time
+    from tests.test_gui import wait
+    w = win
+    mount = tmp_path / "ipod"; mount.mkdir()
+    gpod.init_ipod(str(mount), "MA450", "My iPod")
+    w.cfg.device_folders = [str(mount)]
+    w._devices_changed(force=True)
+    dw = w.open_devices()
+
+    def idle():
+        for _ in range(100):
+            wait(200)
+            if not dw._busy:
+                return
+    idle()
+    assert dw.dev.title == "My iPod" and not dw.o_plays.isHidden() and dw.o_plays.isChecked()
+    dw._sync(dry=False); idle(); idle()
+    order = [x["title"] for x in dw.lib.tracks]
+    assert sorted(order) == ["L1", "L2"]
+    dw.close()
+    _play_counts(mount, [2 if n == "L1" else 0 for n in order], time.time() - 600)
+    l1 = next(t for t in w.db.all_tracks("local") if t["title"] == "L1")
+    before = w.db.track(l1["id"])["play_count"] or 0
+    dw = w.open_devices(); idle(); idle()
+    assert w.db.track(l1["id"])["play_count"] == before + 2
+    assert "Copied 2 play(s)" in dw.status.text()
+    assert not (mount / "iPod_Control/iTunes/Play Counts").exists()
+    dw.close(); dw = w.open_devices(); idle(); idle()                # read again: nothing counted twice
+    assert w.db.track(l1["id"])["play_count"] == before + 2
+    dw.close()
