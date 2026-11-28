@@ -38,6 +38,40 @@ def _fx_class(style):
     return next((c for c in _fx_classes() if c.name == style[3:]), None)
 
 
+def fill_effects_menu(menu, current, pick, label=lambda c: c.name, group=None):
+    """The visualizer effects in `menu`: the built-in ones, then the MilkDrop presets under "Presets", one submenu
+    per folder (a downloaded pack can hold thousands; each submenu is only filled when it opens). `current` is the
+    chosen effect's name, `pick(name)` is called with the one picked."""
+    classes = _fx_classes()
+    for cls in classes:
+        if not getattr(cls, "path", ""):
+            a = menu.addAction(label(cls)); a.setCheckable(True); a.setChecked(cls.name == current)
+            if group is not None:
+                group.addAction(a)
+            a.triggered.connect(lambda _c, n=cls.name: pick(n))
+    presets = [c for c in classes if getattr(c, "path", "")]
+    if not presets:
+        return
+    tree: dict = {}
+    for cls in presets:
+        node = tree
+        for part in [x for x in cls.folder.replace("\\", "/").split("/") if x]:
+            node = node.setdefault(part + "/", {})
+        node.setdefault("", []).append(cls)
+
+    def fill(sub, node):
+        sub.clear()
+        for key in sorted(k for k in node if k):
+            inner = sub.addMenu(key[:-1])
+            inner.aboutToShow.connect(lambda m=inner, n=node[key]: m.isEmpty() and fill(m, n))
+        for cls in node.get("", []):
+            a = sub.addAction(cls.name); a.setCheckable(True); a.setChecked(cls.name == current)
+            a.triggered.connect(lambda _c, n=cls.name: pick(n))
+    menu.addSeparator()
+    pm = menu.addMenu(f"Presets ({len(presets)})")
+    pm.aboutToShow.connect(lambda: pm.isEmpty() and fill(pm, tree))
+
+
 def band_edges(n_bars, n_bins, rate=44100):
     """[(first_bin, last_bin_exclusive)] per bar on a log frequency axis (every bar gets at least one bin)."""
     nyq = rate / 2
@@ -131,7 +165,7 @@ class VisualizerPanel(QWidget):
                 self._fx_fb = vizfx.Feedback(fw, fh)
             e.paint_into(self._fx_fb, a)
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            p.drawImage(self.rect(), self._fx_fb.image)
+            p.drawImage(self.rect(), e.display_image(self._fx_fb) if hasattr(e, "display_image") else self._fx_fb.image)
         else:
             e.paint(p, w, h, a)
 
@@ -443,11 +477,9 @@ class VisualizerPanel(QWidget):
         for key, label in STYLES.items():
             a = m.addAction(label); a.setCheckable(True); a.setChecked(key == self.style_name)
             a.triggered.connect(lambda _c, k=key: self.styleChanged.emit(k))
-        em = m.addMenu("Effects")                        # the full-screen effects, in this panel
-        for cls in _fx_classes():
-            key = "fx:" + cls.name
-            a = em.addAction(cls.name); a.setCheckable(True); a.setChecked(key == self.style_name)
-            a.triggered.connect(lambda _c, k=key: self.styleChanged.emit(k))
+        em = m.addMenu("Effects")                        # the full-screen effects and presets, in this panel
+        cur = self.style_name[3:] if self.style_name.startswith("fx:") else None
+        fill_effects_menu(em, cur, lambda name: self.styleChanged.emit("fx:" + name))
         m.addSeparator()
         self.colors_menu(m)
         bm = m.addMenu("Bars")

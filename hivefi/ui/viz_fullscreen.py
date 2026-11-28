@@ -139,7 +139,7 @@ class FullscreenVisualizer(QWidget):
                 fb = self._feedback()
                 e.paint_into(fb, self.audio)
                 p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-                p.drawImage(QRectF(0, 0, w, h), fb.image)
+                p.drawImage(QRectF(0, 0, w, h), e.display_image(fb) if hasattr(e, "display_image") else fb.image)
             elif e.soft:
                 self._paint_soft(p, e, w, h)
             else:

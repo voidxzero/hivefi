@@ -1165,8 +1165,9 @@ QUALITY = {"low": 320, "medium": 480, "high": 720}
 
 # ======================================================================================= imported MilkDrop presets
 class MilkPreset(MilkEffect):
-    """A .milk preset imported with View → Visualizer → Import MilkDrop Presets (see milkpreset.py)."""
+    """A .milk preset: imported (View → Visualizer → Import MilkDrop Presets) or from a downloaded preset pack."""
     path = ""
+    folder = ""
 
     def __init__(self):
         self._player = None
@@ -1176,6 +1177,9 @@ class MilkPreset(MilkEffect):
             from . import milkpreset
             self._player = milkpreset.Player(milkpreset.load(self.path))
         self._player.render(fb, a, a.t)
+
+    def display_image(self, fb):
+        return self._player.display(fb) if self._player is not None else fb.image
 
 
 _PRESET_CLASSES: dict = {}
@@ -1187,19 +1191,33 @@ def preset_dir():
 
 
 def preset_classes():
-    """One effect class per imported preset file, named after the file (kept between calls)."""
+    """One effect class per preset file in the presets folder and its sub-folders (downloaded packs), named after
+    the file and kept between calls. `folder` is the sub-folder it came from ("" = imported one by one)."""
     d = preset_dir()
     if np is None or not d.is_dir():
         return []
     taken = {c.name.lower() for c in MILK + CLASSIC}
     out = []
-    for path in sorted(d.glob("*.milk"), key=lambda q: q.name.lower()):
-        key = (str(path), path.stat().st_mtime)
+    paths = sorted((q for q in d.rglob("*.milk") if not any(part.startswith(".") for part in q.relative_to(d).parts)),
+                   key=lambda q: (len(q.relative_to(d).parts) > 1, str(q.relative_to(d)).lower()))
+    for path in paths:
+        try:
+            key = (str(path), path.stat().st_mtime)
+        except OSError:
+            continue
         cls = _PRESET_CLASSES.get(key)
+        folder = str(path.parent.relative_to(d)) if path.parent != d else ""
         if cls is None:
-            name = path.stem if path.stem.lower() not in taken else path.stem + " (preset)"
-            cls = _PRESET_CLASSES[key] = type("Preset_" + str(len(_PRESET_CLASSES)), (MilkPreset,),
-                                              {"name": name, "path": str(path)})
+            cls = type("Preset_" + str(len(_PRESET_CLASSES)), (MilkPreset,), {"path": str(path), "folder": folder})
+            _PRESET_CLASSES[key] = cls
+        name = path.stem
+        if name.lower() in taken:                       # the same name twice (another pack, a built-in effect)
+            name = f"{path.stem} ({folder.split('/')[0] if folder else 'preset'})"
+            n = 2
+            while name.lower() in taken:
+                name = f"{path.stem} ({n})"; n += 1
+        cls.name = name
+        taken.add(name.lower())
         out.append(cls)
     return out
 

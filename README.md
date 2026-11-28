@@ -71,8 +71,12 @@ palettes, and can show any of the full-screen effects too (right-click → Effec
 each run their own. ← / → change effect, Space cycles automatically.
 
 **Winamp MilkDrop presets** (`.milk`) can be imported with View → Visualizer Style → Import MilkDrop Presets (or a
-whole folder of them); each one becomes an effect. Hivefi runs them itself (no projectM needed): the warp with its
-per-frame and per-pixel equations, decay, the waveform, custom waves and shapes. MilkDrop 2 pixel shaders are not
+whole folder of them); each one becomes an effect. **Download Preset Packs** (same menu) fetches the original
+preset collections published by the projectM project on GitHub (MilkDrop's own presets, about 4,200 projectM
+classics, En D's, Cream of the Crop) straight into your presets folder; nothing is bundled with Hivefi. MilkDrop
+presets were never released under a specific licence: their authors keep the copyright, and projectM treats them as
+freely shared (each pack keeps its LICENSE / README). Hivefi runs them itself (no projectM needed): the warp with its
+per-frame and per-pixel equations, decay, borders, texture wrap, gamma, the waveform, custom waves and shapes. MilkDrop 2 pixel shaders are not
 supported, so presets built on them look different from Winamp. AVS presets and Winamp visualization plugins (DLLs)
 cannot be used.
 

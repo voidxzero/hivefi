@@ -174,13 +174,39 @@ class _Parser:
         raise ExprError(f"unexpected {val!r}")
 
 
-def compile_code(lines):
-    """MilkDrop code (a list of lines) -> a Python function f(V) that runs it on the variables in V."""
+def _statements(src):
+    return _Parser(_tokens(src)).statements()
+
+
+def compile_code(lines, lenient=False, dropped=None):
+    """MilkDrop code (a list of lines) -> a Python function f(V) that runs it on the variables in V.
+
+    lenient: like MilkDrop and projectM, cope with what real presets contain: a line that does not end in ";" is a
+    statement of its own, and a statement that cannot be read is left out (its text is added to `dropped`) instead of
+    losing the whole block."""
+    lines = [re.sub(r"//.*$", "", ln) for ln in lines]          # comments (rare, but some presets have them)
     src = " ".join(lines)
-    src = re.sub(r"//[^\n]*", "", src)                          # comments (rare, but some presets have them)
     if not src.strip():
         return None
-    stmts = _Parser(_tokens(src)).statements()
+    try:
+        stmts = _statements(src)
+    except ExprError:
+        if not lenient:
+            raise
+        try:
+            stmts = _statements(";".join(lines))                 # lines missing their ";"
+        except ExprError:
+            stmts = []
+            for part in ";".join(lines).split(";"):
+                if not part.strip():
+                    continue
+                try:
+                    stmts += _statements(part)
+                except ExprError as e:
+                    if dropped is not None:
+                        dropped.append(f"{e} in {part.strip()[:40]!r}")
+        if not stmts:
+            return None
     body = "\n".join("    " + s for s in stmts) or "    pass"
     code = compile(f"def _f(V):\n{body}\n", "<milkdrop>", "exec")
     env = dict(_HELPERS)
@@ -283,7 +309,9 @@ DEFAULTS = {"zoom": 1.0, "zoomexp": 1.0, "rot": 0.0, "warp": 1.0, "cx": 0.5, "cy
             "sx": 1.0, "sy": 1.0, "decay": 0.98, "wave_r": 1.0, "wave_g": 1.0, "wave_b": 1.0, "wave_a": 0.8,
             "wave_x": 0.5, "wave_y": 0.5, "wave_mode": 0.0, "wave_scale": 1.0, "wave_mystery": 0.0,
             "warpanimspeed": 1.0, "warpscale": 1.0, "gamma": 1.0, "additivewave": 0.0, "wave_dots": 0.0,
-            "wave_thick": 0.0, "wave_brighten": 0.0, "modwavealphabyvolume": 0.0}
+            "wave_thick": 0.0, "wave_brighten": 0.0, "modwavealphabyvolume": 0.0, "btexwrap": 1.0,
+            "ob_size": 0.0, "ob_r": 0.0, "ob_g": 0.0, "ob_b": 0.0, "ob_a": 0.0,
+            "ib_size": 0.0, "ib_r": 0.0, "ib_g": 0.0, "ib_b": 0.0, "ib_a": 0.0}
 
 
 class Preset:
@@ -309,11 +337,14 @@ class Preset:
                 or any(self.values.get(k) != v for k, v in DEFAULTS.items()) or len(self.values) > len(DEFAULTS))
 
     def _compile(self, lines, where):
+        dropped: list = []
         try:
-            return compile_code(lines)
+            fn = compile_code(lines, lenient=True, dropped=dropped)
         except (ExprError, SyntaxError) as e:
             self.errors.append(f"{where}: {e}")
             return None
+        self.errors += [f"{where}: {d}" for d in dropped]
+        return fn
 
     def _parse(self, text):
         multi: dict[str, list[tuple[int, str]]] = {}
@@ -433,7 +464,48 @@ class Player:
         self.carry = {k: v for k, v in V.items() if k not in p.values and k not in _BUILTIN}
         self._warp(fb, V)
         self._draw(fb, V, a)
+        self._borders(fb, V)
+        self._gamma = _f(V["gamma"]) or 1.0
         self.frame += 1
+
+    def _borders(self, fb, V):
+        """MilkDrop's outer and inner borders: frames painted into the picture every frame (many classic presets
+        feed their colours into the feedback this way)."""
+        from PyQt6.QtCore import QRectF
+        from PyQt6.QtGui import QColor, QPainter
+        p = None
+        inset = 0.0
+        for pre in ("ob", "ib"):
+            size, alpha = _f(V[pre + "_size"]), _c01(V[pre + "_a"])
+            if size <= 0 or alpha <= 0.001:
+                inset += max(0.0, size) * min(fb.w, fb.h); continue
+            p = p or QPainter(fb.image)
+            t = max(1.0, size * min(fb.w, fb.h))
+            c = QColor(int(_c01(V[pre + "_r"]) * 255), int(_c01(V[pre + "_g"]) * 255), int(_c01(V[pre + "_b"]) * 255), int(alpha * 255))
+            x0, y0, w, h = inset, inset, fb.w - 2 * inset, fb.h - 2 * inset
+            for r in (QRectF(x0, y0, w, t), QRectF(x0, y0 + h - t, w, t), QRectF(x0, y0, t, h), QRectF(x0 + w - t, y0, t, h)):
+                p.fillRect(r, c)
+            inset += t
+        if p is not None:
+            p.end()
+
+    def display(self, fb):
+        """What to show for this frame: the picture with the preset's gamma (brightness) applied. The gamma only
+        affects what is shown, never the picture that feeds the next frame."""
+        g = getattr(self, "_gamma", 1.0)
+        if abs(g - 1.0) < 0.02:
+            return fb.image
+        from PyQt6.QtGui import QImage
+        if getattr(self, "_disp", None) is None or self._disp.size() != fb.image.size():
+            self._disp = QImage(fb.w, fb.h, QImage.Format.Format_RGB32)
+            ptr = self._disp.bits(); ptr.setsize(self._disp.sizeInBytes())
+            self._disp_buf = np.frombuffer(ptr, np.uint8).reshape(fb.h, self._disp.bytesPerLine() // 4, 4)[:, :fb.w]
+            self._lut_g = None
+        if self._lut_g is None or self._lut_g[0] != g:
+            self._lut_g = (g, np.clip(np.arange(256) * g, 0, 255).astype(np.uint8))
+        self._disp_buf[..., :3] = self._lut_g[1][fb.buf[..., :3]]
+        self._disp_buf[..., 3] = 255
+        return self._disp
 
     # ---- the warp: every pixel takes its colour from where the mesh says, bilinear sampling, then decay
     def _warp(self, fb, V):
@@ -472,6 +544,8 @@ class Player:
             bot = m[v0 + 1][:, u0] * (1 - fu) + m[v0 + 1][:, u0 + 1] * fu
             return top * (1 - fv)[:, None] + bot * fv[:, None]
         U = up(u) * (fb.w - 1); Vv = up(v) * (fb.h - 1)
+        if _f(V["btexwrap"]):                                   # off one edge, back in on the other
+            U = np.mod(U, fb.w - 1); Vv = np.mod(Vv, fb.h - 1)
         x0 = np.clip(np.floor(U).astype(np.int32), 0, fb.w - 2); y0 = np.clip(np.floor(Vv).astype(np.int32), 0, fb.h - 2)
         ax = np.clip(U - x0, 0, 1)[..., None]; ay = np.clip(Vv - y0, 0, 1)[..., None]
         src = fb.buf[..., :3].astype(np.float32)

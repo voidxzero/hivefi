@@ -652,6 +652,7 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         vm.addSeparator()
         vm.addAction("Import MilkDrop Presets…", self.import_presets_dialog)
         vm.addAction("Import MilkDrop Preset Folder…", lambda: self.import_presets_dialog(folder=True))
+        vm.addAction("Download Preset Packs…", self.open_preset_packs)
         vm.addAction("Open Presets Folder", self._open_presets_folder)
         v.addAction("Columns View", lambda: self._set_view_mode("browser"))
         v.addAction("Albums View", lambda: self._set_view_mode("albums"))
@@ -2209,6 +2210,10 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
             QMessageBox.information(self, "Import presets", msg)
         return ok, shaders, failed
 
+    def open_preset_packs(self, _checked=False):
+        from .presetpacks_dialog import PresetPacksDialog
+        PresetPacksDialog(self).exec()
+
     def _open_presets_folder(self):
         from .. import vizfx
         d = vizfx.preset_dir(); d.mkdir(parents=True, exist_ok=True)
@@ -2364,10 +2369,9 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         a = menu.addAction("Auto (cycle through all)"); a.setCheckable(True); a.setChecked(c.vis_full_effect == "auto")
         g.addAction(a); a.triggered.connect(lambda: self._set_full("vis_full_effect", "auto"))
         menu.addSeparator()
-        for e in vizfx.effect_classes():                        # ◈ = MilkDrop-style feedback, ▮ = classic
-            act = menu.addAction(("◈ " if e.family == "milkdrop" else "▮ ") + e.name)
-            act.setCheckable(True); act.setChecked(c.vis_full_effect == e.name); g.addAction(act)
-            act.triggered.connect(lambda _c, n=e.name: self._set_full("vis_full_effect", n))
+        from .visualizer import fill_effects_menu                 # ◈ = MilkDrop-style feedback, ▮ = classic
+        fill_effects_menu(menu, c.vis_full_effect, lambda n: self._set_full("vis_full_effect", n),
+                          label=lambda e: ("◈ " if e.family == "milkdrop" else "▮ ") + e.name, group=g)
         menu.addSeparator()
         sm = menu.addMenu("Change effect every"); sg = QActionGroup(sm)
         for secs in (0, 15, 30, 60, 120):
