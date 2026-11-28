@@ -70,6 +70,7 @@ class EqualizerPanel(QWidget):
         self.grid_host = QWidget(); self.grid = QGridLayout(self.grid_host); self.grid.setHorizontalSpacing(2)
         scroll = QScrollArea(); scroll.setWidget(self.grid_host); scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setMinimumHeight(200)          # docked under the track list it was squeezed to a row of numbers
         self.status = QLabel(""); self.status.setWordWrap(True)
         if not available:
             self.status.setText("Equalizer unavailable: GStreamer (python gi + equalizer-nbands plugin) not found.")

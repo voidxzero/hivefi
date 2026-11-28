@@ -1,6 +1,6 @@
 from PyQt6.QtCore import QThread, Qt, pyqtSignal
 from PyQt6.QtGui import QKeySequence
-from PyQt6.QtWidgets import (QListWidgetItem, QTableWidget, QTableWidgetItem, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+from PyQt6.QtWidgets import (QListWidgetItem, QTableWidget, QTableWidgetItem, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
                              QLabel, QLineEdit, QListWidget, QPushButton, QSpinBox, QTabWidget,
                              QVBoxLayout, QWidget, QComboBox)
 
@@ -29,8 +29,9 @@ class PanelsTab(QWidget):
         load.clicked.connect(self._load_layout); save.clicked.connect(self._save_layout)
         delete.clicked.connect(self._delete_layout); reset.clicked.connect(lambda: self._run_layout("Default"))
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Choose which panels are shown and where they sit. Toolbars (controls, seek bar, volume, "
-                             "search, view mode) can go to any edge; panels can also float or be stacked as tabs."))
+        intro = QLabel("Choose which panels are shown and where they sit. Toolbars (controls, seek bar, volume, "
+                       "search, view mode) can go to any edge; panels can also float or be stacked as tabs.")
+        intro.setWordWrap(True); lay.addWidget(intro)
         lay.addWidget(self.table, 1)
         row = QHBoxLayout(); row.addWidget(self.btn_apply); row.addStretch(); row.addWidget(reset); lay.addLayout(row)
         lay.addWidget(self.edit)
@@ -198,13 +199,13 @@ class SettingsDialog(QDialog):
         self.cfg = cfg
         self._closed = False
         self.setWindowTitle("Preferences")
-        self.resize(520, 420)
+        self.resize(680, 560)
         tabs = QTabWidget()
 
         # Library
         lib = QWidget(); lv = QVBoxLayout(lib)
         lv.addWidget(QLabel("Music folders (untick to switch a library off without removing it):"))
-        self.dirs = QListWidget()
+        self.dirs = QListWidget(); self.dirs.setMinimumHeight(120)
         for d in cfg.library_dirs: self._add_item(d, cfg.lib_enabled(d))
         lv.addWidget(self.dirs)
         row = QHBoxLayout()
@@ -220,15 +221,19 @@ class SettingsDialog(QDialog):
         self.inbox_target = QComboBox(); self.inbox_target.setEditable(True)
         self.inbox_target.addItems(cfg.library_dirs); self.inbox_target.setEditText(cfg.inbox_target)
         self.inbox_target.setToolTip("Library folder the inbox files are moved into (empty = the first one)")
+        self.inbox_target.lineEdit().setPlaceholderText("The first music folder")
         self.inbox_pattern = QLineEdit(cfg.inbox_pattern)
+        self.inbox_pattern.setToolTip("%artist% %albumartist% %album% %title% %track% %disc% %year% %genre%")
+        self.inbox.setPlaceholderText("New music dropped here is moved into the library")
         irow = QHBoxLayout(); irow.addWidget(self.inbox, 1); irow.addWidget(ib)
         lv.addWidget(self.watch)
-        lv.addWidget(QLabel("Inbox: files are named from their tags and moved into:"))
-        lv.addLayout(irow); lv.addWidget(self.inbox_target); lv.addWidget(self.inbox_pattern)
+        ibox = QGroupBox("Inbox"); il = QFormLayout(ibox)
+        il.addRow("Folder:", irow); il.addRow("Move into:", self.inbox_target); il.addRow("File names:", self.inbox_pattern)
+        lv.addWidget(ibox)
         tabs.addTab(lib, "Library")
 
         # Server
-        srv = QWidget(); f = QFormLayout(srv)
+        srv = QWidget(); sv = QVBoxLayout(srv); f = QFormLayout(); sv.addLayout(f); sv.addStretch()
         self.enabled = QCheckBox("Enable this library (untick to hide it and pause syncing)")
         self.enabled.setChecked(cfg.lib_enabled(cfg.NAVIDROME))
         self.url = QLineEdit(cfg.server_url); self.url.setPlaceholderText("https://navidrome.example.com")
@@ -262,28 +267,22 @@ class SettingsDialog(QDialog):
         f.addRow("When the app starts:", self.on_start); f.addRow(self.scrobble); f.addRow(test, self.status)
         tabs.addTab(srv, "Navidrome / Subsonic")
 
-        gen = QWidget(); gl = QVBoxLayout(gen)
         self.tray = QCheckBox("Show system tray icon"); self.tray.setChecked(cfg.show_tray)
         self.menu_sep = QCheckBox("Show the menu bar (File, Edit, View…) in its own window instead of in the main window")
         self.menu_sep.setChecked(cfg.menu_separate)
-        gl.addWidget(self.menu_sep)
         self.own_bar = QCheckBox("Use the program's own window buttons instead of the system title bar")
         self.own_bar.setToolTip("Minimise, maximise and close sit in the menu bar's corner, or at the right of the top "
                                 "toolbar row when the menu is in the desktop's panel or in its own window.\n"
                                 "Drag the empty part of the menu bar or of a top toolbar to move the window.")
         self.own_bar.setChecked(cfg.own_titlebar)
-        gl.addWidget(self.own_bar)
         self.ui_scale = QComboBox()
         for pct in sorted({75, 90, 100, 110, 125, 150, 175, 200, int(cfg.ui_scale)}):
             self.ui_scale.addItem(f"{pct} %", pct)
         self.ui_scale.setCurrentIndex(self.ui_scale.findData(int(cfg.ui_scale)))
         self.ui_scale.setToolTip("Size of everything in the program (text, buttons, covers). Takes effect after a restart.")
-        srow = QHBoxLayout(); srow.addWidget(QLabel("Interface scale:")); srow.addWidget(self.ui_scale); srow.addStretch()
-        gl.addLayout(srow)
         self.close_tray = QCheckBox("Keep playing in the tray when the window is closed")
         self.close_tray.setChecked(cfg.close_to_tray)
         self.write_rt = QCheckBox("Write star ratings into local files' tags"); self.write_rt.setChecked(cfg.write_ratings)
-        gl.addWidget(self.write_rt)
         self.updates = QCheckBox("Check for updates on startup"); self.updates.setChecked(cfg.check_updates)
         self.gh_token = QLineEdit(cfg.github_token); self.gh_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.gh_token.setPlaceholderText("GitHub token (optional; defaults to the gh CLI login)")
@@ -295,44 +294,66 @@ class SettingsDialog(QDialog):
         self.resume.setCurrentIndex(max(0, self.resume.findData(cfg.resume_mode)))
         self.vis_on = QCheckBox("Visualizer analysers in the audio chain (about 1% CPU)")
         self.vis_on.setChecked(cfg.vis_enabled)
-        gl.addWidget(QLabel("On start:")); gl.addWidget(self.resume); gl.addWidget(self.vis_on)
         self.lb_token = QLineEdit(cfg.listenbrainz_token); self.lb_token.setEchoMode(QLineEdit.EchoMode.Password)
-        self.lb_token.setPlaceholderText("ListenBrainz user token (empty = don't scrobble)")
+        self.lb_token.setPlaceholderText("Empty = don't scrobble")
         self.lb_url = QLineEdit(cfg.listenbrainz_url)
         self.lb_status = QLabel(""); lb_test = QPushButton("Test"); lb_test.clicked.connect(self._test_lb)
         lbrow = QHBoxLayout(); lbrow.addWidget(self.lb_token, 1); lbrow.addWidget(lb_test)
-        gl.addWidget(QLabel("Scrobble plays to ListenBrainz (listenbrainz.org → Settings → User token):"))
-        gl.addLayout(lbrow); gl.addWidget(self.lb_url); gl.addWidget(self.lb_status)
-        self.lf_key = QLineEdit(cfg.lastfm_key); self.lf_key.setPlaceholderText("Last.fm API key")
+        self.lf_key = QLineEdit(cfg.lastfm_key)
         self.lf_secret = QLineEdit(cfg.lastfm_secret); self.lf_secret.setEchoMode(QLineEdit.EchoMode.Password)
-        self.lf_secret.setPlaceholderText("Last.fm shared secret")
         self.lf_session, self.lf_user, self._lf_token = cfg.lastfm_session, cfg.lastfm_user, ""
         self.lf_status = QLabel(self._lf_text())
         self.lf_connect = QPushButton("Connect"); self.lf_connect.clicked.connect(self._lf_step)
         lf_off = QPushButton("Disconnect"); lf_off.clicked.connect(self._lf_disconnect)
         self.lf_love = QCheckBox("Starring a song also loves it on Last.fm"); self.lf_love.setChecked(cfg.lastfm_love_stars)
         lfrow = QHBoxLayout(); lfrow.addWidget(self.lf_connect); lfrow.addWidget(lf_off); lfrow.addStretch()
-        gl.addWidget(QLabel("Last.fm scrobbling (create a free API account at last.fm/api/account/create):"))
-        gl.addWidget(self.lf_key); gl.addWidget(self.lf_secret); gl.addLayout(lfrow); gl.addWidget(self.lf_status)
-        gl.addWidget(self.lf_love)
         self.notify_on = QCheckBox("Show a notification when the song changes")
         self.notify_on.setChecked(cfg.notify_track)
-        self.notify_idle = QCheckBox("... but only while Hivefi is not the window in front")
+        self.notify_idle = QCheckBox("Only while Hivefi is not the window in front")
         self.notify_idle.setChecked(cfg.notify_only_inactive)
-        gl.addWidget(self.notify_on); gl.addWidget(self.notify_idle)
+        self.notify_idle.setEnabled(cfg.notify_track); self.notify_on.toggled.connect(self.notify_idle.setEnabled)
+        idle_row = QHBoxLayout(); idle_row.addSpacing(24); idle_row.addWidget(self.notify_idle)
         self.articles = QLineEdit(", ".join(cfg.ignore_articles))
         self.articles.setToolTip("Artists and albums sort without these leading words: 'The Beatles' is filed under B")
-        gl.addWidget(QLabel("Ignore these leading words when sorting artists and albums (comma separated):"))
-        gl.addWidget(self.articles)
         self.ly_online = QCheckBox("Look up lyrics online (LRCLIB) when a track has none")
         self.ly_online.setToolTip("Sends the artist, title, album and length to lrclib.net")
         self.ly_online.setChecked(cfg.lyrics_online)
         self.ly_save = QCheckBox("Save found lyrics as a .lrc / .txt file next to the song")
         self.ly_save.setChecked(cfg.lyrics_save_sidecar)
-        gl.addWidget(self.ly_online); gl.addWidget(self.ly_save)
-        gl.addWidget(self.tray); gl.addWidget(self.close_tray); gl.addWidget(self.updates); gl.addWidget(self.gh_token)
+
+        def group(title, *rows):
+            box = QGroupBox(title); bl = QVBoxLayout(box)
+            for r in rows:
+                if isinstance(r, tuple):                        # (label, widget) on one line
+                    h = QHBoxLayout(); h.addWidget(QLabel(r[0])); h.addWidget(r[1]); h.addStretch(); bl.addLayout(h)
+                elif isinstance(r, QWidget): bl.addWidget(r)
+                else: bl.addLayout(r)
+            return box
+
+        def hint(text):
+            lbl = QLabel(text); lbl.setWordWrap(True); lbl.setObjectName("hint"); return lbl
+        gen = QWidget(); gl = QVBoxLayout(gen)
+        gl.addWidget(group("Window", self.own_bar, self.menu_sep, ("Interface scale:", self.ui_scale), self.tray,
+                           self.close_tray, self.notify_on, idle_row))
+        gl.addWidget(group("Start-up", self.resume, self.vis_on, self.updates, self.gh_token))
+        art = QHBoxLayout(); art.addWidget(QLabel("Ignore leading words:")); art.addWidget(self.articles, 1)
+        gl.addWidget(group("Library", art, hint("Comma separated: with \"the\", The Beatles sort under B."),
+                           self.write_rt, self.ly_online, self.ly_save))
         gl.addStretch()
         tabs.addTab(gen, "General")
+
+        scr = QWidget(); sl = QVBoxLayout(scr)
+        lbform = QFormLayout(); lbform.addRow("User token:", lbrow); lbform.addRow("Server:", self.lb_url)
+        lbbox = QGroupBox("ListenBrainz"); lbl_ = QVBoxLayout(lbbox)
+        lbl_.addWidget(hint("Your token is on listenbrainz.org → Settings → User token."))
+        lbl_.addLayout(lbform); lbl_.addWidget(self.lb_status)
+        lfform = QFormLayout(); lfform.addRow("API key:", self.lf_key); lfform.addRow("Shared secret:", self.lf_secret)
+        lfbox = QGroupBox("Last.fm"); lfl = QVBoxLayout(lfbox)
+        lfl.addWidget(hint("Create a free API account at last.fm/api/account/create, then Connect."))
+        lfl.addLayout(lfform); lfrow.insertWidget(lfrow.count() - 1, self.lf_status); lfl.addLayout(lfrow)
+        lfl.addWidget(self.lf_love)
+        sl.addWidget(lbbox); sl.addWidget(lfbox); sl.addStretch()
+        tabs.addTab(scr, "Scrobbling")
 
         self.panels_tab = PanelsTab(parent) if hasattr(parent, "panel_specs") else None
         if self.panels_tab:

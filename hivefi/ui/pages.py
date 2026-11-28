@@ -246,13 +246,15 @@ class NowPlayingPage(QWidget):
         f = QFont(self.font()); p.setFont(f)
         rows = max(1, (h - 260) // 37)
         start = max(0, min(P.index - 2, len(P.queue) - rows)) if P.queue else 0
-        for n, i in enumerate(range(start, min(len(P.queue), start + rows))):
+        shown = range(start, min(len(P.queue), start + rows))
+        one_artist = len({P.queue[i]["artist"] for i in shown}) == 1   # an album: the artist on every row only
+        for n, i in enumerate(shown):                                  # pushes the titles out of sight
             q = P.queue[i]; y = ry + n * 37
             cur = i == P.index
             p.setPen(QColor(255, 255, 255, 255 if cur else 175))
             fb = QFont(f); fb.setBold(cur); p.setFont(fb)
             p.drawText(QRect(rx, y, 40, 30), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"{i + 1}.")
-            label = f'{q["artist"]} - {q["title"]}'
+            label = q["title"] if one_artist else f'{q["artist"]} - {q["title"]}'
             p.drawText(QRect(rx + 40, y, rw - 110, 30), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                        p.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, rw - 110))
             p.drawText(QRect(rx + rw - 60, y, 60, 30), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,

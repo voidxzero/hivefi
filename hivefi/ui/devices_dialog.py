@@ -275,7 +275,7 @@ class DevicesWindow(QDialog):
         else:
             self._close_lib(); self.dev = None
             self.stack.setCurrentWidget(self.empty)
-        self.b_eject.setEnabled(bool(self.devs))
+        self.b_eject.setEnabled(bool(self.devs)); self.combo.setEnabled(bool(self.devs))   # no empty drop-down
 
     def device_by_uid(self, uid):
         return next((d for d in self.devs if d.uid == uid), None)

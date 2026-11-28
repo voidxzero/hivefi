@@ -201,6 +201,9 @@ class TrackModel(QAbstractTableModel):
     def headerData(self, s, o, role=Qt.ItemDataRole.DisplayRole):
         if o == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
             return COLUMNS[s][0]
+        if o == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.TextAlignmentRole:   # line up with the cells
+            side = Qt.AlignmentFlag.AlignRight if COLUMNS[s][1] in RIGHT_ALIGNED else Qt.AlignmentFlag.AlignLeft
+            return int(side | Qt.AlignmentFlag.AlignVCenter)
 
     def data(self, idx, role=Qt.ItemDataRole.DisplayRole):
         t = self.tracks[idx.row()]

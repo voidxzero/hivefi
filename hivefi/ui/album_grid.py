@@ -331,6 +331,7 @@ class AlbumGrid(QListWidget):
         self._cell = QSize(ICON + 24, ICON + 50) if on else QSize(ICON + 30, ICON + 52)
         for it in self._items.values():
             it.setSizeHint(self._cell)
+        self._center()
         self._reopen()
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
 
@@ -493,7 +494,18 @@ class AlbumGrid(QListWidget):
             self.setCurrentItem(it)
             self.contextRequested.emit(self.album_tracks(it), self.viewport().mapToGlobal(pos))
 
+    def _center(self, *_a):
+        """Split the room left over after the last whole column between both sides instead of leaving it all on
+        the right (up to a tile's width of empty space next to the right-hand panel)."""
+        # the list wraps as if the scroll bar were there even while it is hidden: always leave its width free
+        avail = self.width() - 2 * self.frameWidth() - self.verticalScrollBar().sizeHint().width()
+        cw = self._cell.width()
+        pad = max(0, (avail - max(1, avail // cw) * cw) // 2)
+        if pad != self.viewportMargins().left():
+            self.setViewportMargins(pad, 0, 0, 0)
+
     def resizeEvent(self, e):
+        self._center()
         super().resizeEvent(e); self._timer.start()
         if self._spacer is not None:
             if self._spacer.sizeHint().width() != self.viewport().width():     # the number of columns may differ now

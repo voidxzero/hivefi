@@ -239,5 +239,7 @@ class TabsMixin:
         self.tab_bar.setCurrentIndex(cur)
         self._tab_cur = cur
         self._tab_lock = False
+        if self.tabs[cur] is not None and self.tabs[cur].get("page"):   # closed on a Now Playing / Visualizer tab:
+            self._show_page(self.tabs[cur]["page"])                     # the caller only restored the library under it
         self._update_close_buttons()
         self._update_tab_label()

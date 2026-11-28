@@ -9,7 +9,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QByteArray, QEvent, QEventLoop, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (QAction, QActionGroup, QColor, QCursor, QDesktopServices, QIcon, QKeySequence, QLinearGradient,
                          QPainter, QPixmap, QShortcut)
-from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QDockWidget, QFileDialog, QInputDialog, QLabel,
+from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QDockWidget, QProxyStyle, QFileDialog, QInputDialog, QLabel,
                              QLineEdit, QListWidget, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton, QSlider,
                              QSplitter, QStackedWidget, QStatusBar, QStyle, QSystemTrayIcon, QTableView, QToolBar,
                              QSizePolicy, QTabWidget, QTreeWidget, QTreeWidgetItem, QToolButton, QVBoxLayout, QHBoxLayout, QWidget)
@@ -159,6 +159,36 @@ class MenuWindow(QWidget):
         self.closed.emit(); super().closeEvent(e)
 
 
+class _WindowStyle(QProxyStyle):
+    """Draws a panel separator's grip only where there is a panel on both sides. The edge between the top panels
+    and the zero-height central anchor is a separator too, but dragging it does nothing: its row of dots sat just
+    above the player bar's own grip, two grips side by side."""
+
+    def __init__(self):
+        super().__init__("Fusion")
+
+    def drawPrimitive(self, pe, opt, p, w=None):
+        if pe == QStyle.PrimitiveElement.PE_IndicatorDockWidgetResizeHandle and isinstance(w, QMainWindow):
+            r = opt.rect
+            sides = (((r.center().x(), r.top() - 3), (r.center().x(), r.bottom() + 3)) if r.width() > r.height()
+                     else ((r.left() - 3, r.center().y()), (r.right() + 3, r.center().y())))
+            docks = [d.geometry() for d in w.findChildren(QDockWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
+                     if d.isVisible() and not d.isFloating()]
+            if not all(any(g.contains(x, y) for g in docks) for x, y in sides):
+                return
+        super().drawPrimitive(pe, opt, p, w)
+
+
+_STYLE: list = []
+
+
+def _window_style():
+    """One for the whole run: a window's style must outlive the window, and Qt does not own it."""
+    if not _STYLE:
+        _STYLE.append(_WindowStyle())
+    return _STYLE[0]
+
+
 class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
     def __init__(self, cfg: Config, db: Database):
         super().__init__()
@@ -166,6 +196,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         self.api: Subsonic | None = None
         self._rebuild_api()
         self.setWindowTitle("Hivefi")
+        self.setStyle(_window_style())         # this window only, not its children
         self.resize(1280, 780)
         self.player = Player(self._resolve, cfg, self)
         self.player.set_volume(cfg.volume)
@@ -1031,7 +1062,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
             if lv == "genre": vals = {t["genre"] for t in rows}
             elif lv == "artist": vals = {t.get("_aa") or t["album_artist"] or t["artist"] for t in rows}
             else: vals = {t["album"] for t in rows}
-            vals.discard("")
+            vals = {v for v in vals if v and v.strip()}            # a blank (or all-spaces) tag is not a row
             lw.addItem(f"{ALL} ({len(vals)})")
             lw.addItems(sorted(vals, key=str.lower if lv == "genre" else sortkey.sort_name)); lw.setCurrentRow(0)
             lw.setUpdatesEnabled(True); lw.blockSignals(False)
@@ -1077,13 +1108,14 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         secs = sum(t["duration"] or 0 for t in rows)
         size = sum(t.get("size") or 0 for t in rows)
         albums = len({t.get("_ak") or (t["album_artist"], t["album"]) for t in rows})
-        sz = f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.1f} MB"
+        sz = libstats.fmt_size(size)                              # the same units as Tools → Statistics
         q = self.player.queue
         left = 0.0
         if q and self.player.index is not None and self.player.index >= 0:
             left = sum((q[i]["duration"] or 0) for i in self.player.upcoming() if i != self.player.index) \
                 + max(0.0, ((q[self.player.index]["duration"] or 0) - self.player.mp.position() / 1000))
-        text = f"{albums} albums, {sz}, {secs / 86400:.1f} days"
+        length = f"{secs / 86400:.1f} days" if secs >= 86400 else fmt_time(secs)   # "0.1 days" says little
+        text = f"{albums} album{'' if albums == 1 else 's'}, {sz}, {length}"
         self.status_lbl.setText(text + (f"  /  queued: {fmt_time(left)}" if left else ""))
 
     # ------------------------------------------------------- playback UI

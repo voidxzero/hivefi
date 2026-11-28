@@ -297,6 +297,16 @@ QToolBar QToolButton#new_tab::menu-arrow {{ image: url("{_glyph('down', t['dim']
 """
 
 
+def _classic_new_tab_qss(t: dict) -> str:
+    """Classic 98 keeps its raised buttons on the tab row, but the + button's arrow part had no style of its own
+    and came out as a black block."""
+    return f"""
+QToolBar QToolButton#new_tab {{ padding-right: 18px; }}
+QToolBar QToolButton#new_tab::menu-button {{ background: {t['button']}; border: 2px outset {t['btn_top']}; width: 14px; }}
+QToolBar QToolButton#new_tab::menu-arrow {{ image: url("{_glyph('down', t['text'])}"); width: 9px; height: 9px; }}
+"""
+
+
 def _glow_qss(t: dict) -> str:
     """MusicBee with the cover's colours blurred behind everything (the window paints it): every panel is see-through,
     tabs are pills, the player bar is a dark glass strip."""
@@ -401,6 +411,8 @@ QListWidget#albumgrid::item:selected {{ background: {t['highlight']}; color: {t[
     bd = t["border"]
     face_raised = "outset" if old else "solid"
     hover_bg = _mix(t["base"], t["text"], 0.07)
+    if not old:                       # the stock green tick / red cross on OK and Cancel suit only the 98 look
+        base += "QDialogButtonBox { dialogbuttonbox-buttons-have-icons: 0; }\n"
     out = base + f"""
 QToolBar {{ background: {_grad(t['panel_top'], t['panel_bot'])}; border: 0; border-bottom: 1px solid {bd};
     spacing: 4px; padding: 2px; }}
@@ -452,6 +464,8 @@ QProgressBar {{ background: {t['lcd_bg']}; border: 1px solid {bd}; border-radius
     color: {t['text']}; text-align: center; }}
 QProgressBar::chunk {{ background: {t['lcd_fg']}; border-radius: {r}px; }}
 """
+    if old:
+        out += _classic_new_tab_qss(t)
     if not old:                                             # modern touches; Classic 98 keeps its bevels
         out += f"""
 QToolBar {{ spacing: 6px; padding: 3px 6px; }}
@@ -516,6 +530,8 @@ QListWidget#albumgrid::item:selected {{ background: {t['highlight']}; color: {t[
         out += _neo_qss(t)
     elif t.get("style") == "winamp":
         out += _winamp_qss(t)
+    # a page tab (Now Playing, Visualizer) disables Columns / Albums: the ticked one must not stay in full accent
+    out += f"\nQToolBar QToolButton:checked:disabled {{ color: {_mix(t['window'], t['text'], 0.35)}; }}\n"
     if t.get("font"):
         out += f"\nQWidget {{ font-family: {t['font']}; {'font-size: ' + t['font_size'] + ';' if t.get('font_size') else ''} }}\n"
     return out
