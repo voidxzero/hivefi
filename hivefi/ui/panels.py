@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QEvent, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import (QAbstractItemView, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
+from PyQt6.QtWidgets import (QAbstractItemView, QLabel, QStyle, QStyledItemDelegate, QListWidget, QListWidgetItem, QPlainTextEdit,
                              QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from .models import fmt_time
@@ -160,6 +160,34 @@ class _QueueList(QListWidget):
             self.dropped.emit(rows, target)
 
 
+DURATION = Qt.ItemDataRole.UserRole + 1
+
+
+class _QueueDelegate(QStyledItemDelegate):
+    """Up Next rows: the text shortened with … to fit, the duration in its own column on the right (it used to
+    trail the text and was cut off on a narrow panel)."""
+
+    def paint(self, p, opt, idx):
+        dur = idx.data(DURATION)
+        if not dur:
+            return super().paint(p, opt, idx)
+        self.initStyleOption(opt, idx)
+        text, opt.text = opt.text, ""
+        style = opt.widget.style() if opt.widget else None
+        if style:
+            style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, p, opt.widget)
+        r = opt.rect.adjusted(6, 0, -6, 0)
+        fm = opt.fontMetrics; dw = fm.horizontalAdvance(dur)
+        sel = opt.state & QStyle.StateFlag.State_Selected
+        p.save(); p.setFont(opt.font)
+        p.setPen(opt.palette.highlightedText().color() if sel else opt.palette.text().color())
+        label = text.rsplit("   ", 1)[0]
+        p.drawText(r.adjusted(0, 0, -dw - 10, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                   fm.elidedText(label, Qt.TextElideMode.ElideRight, r.width() - dw - 10))
+        p.drawText(r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, dur)
+        p.restore()
+
+
 class UpNextPanel(QWidget):
     jumpRequested = pyqtSignal(int)            # queue row
     removeRequested = pyqtSignal(list)         # queue rows
@@ -173,9 +201,11 @@ class UpNextPanel(QWidget):
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.list.itemDoubleClicked.connect(self._double)
         self.list.dropped.connect(self._dropped)
-        self.hint = QLabel("Double-click to jump · drag to reorder · Delete removes"); self.hint.setStyleSheet("opacity:.6")
+        self.list.setItemDelegate(_QueueDelegate(self.list))
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setToolTip("Double-click to jump · drag to reorder · Delete removes")   # was a line under the list
         lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.list); lay.addWidget(self.hint)
+        lay.addWidget(self.list)
 
     def _double(self, it):
         r = self.list.row(it)
@@ -211,6 +241,7 @@ class UpNextPanel(QWidget):
         for i in self.rows:
             t = queue[i]
             it = QListWidgetItem(f'{"▶ " if i == index else ""}{t["artist"]} – {t["title"]}   {fmt_time(t["duration"])}')
+            it.setData(DURATION, fmt_time(t["duration"]))
             if i == index:
                 f = it.font(); f.setBold(True); it.setFont(f)
             self.list.addItem(it)

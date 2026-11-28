@@ -33,7 +33,7 @@ mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/shar
 rm -f "$HOME/.local/bin/hivefi"   # older installs left a symlink into .venv here
 printf '#!/bin/sh\nPYTHONPATH="%s${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m hivefi "$@"\n' "$PWD" > "$HOME/.local/bin/hivefi"
 chmod +x "$HOME/.local/bin/hivefi"
-sed "s|^Exec=.*|Exec=$HOME/.local/bin/hivefi|" data/hivefi.desktop > "$HOME/.local/share/applications/hivefi.desktop"
+sed "s|^Exec=hivefi|Exec=$HOME/.local/bin/hivefi|" data/hivefi.desktop > "$HOME/.local/share/applications/hivefi.desktop"
 cp hivefi/hivefi.svg "$HOME/.local/share/icons/hicolor/scalable/apps/hivefi.svg"
 # a running desktop only notices a new icon when the theme folder itself changes
 touch "$HOME/.local/share/icons/hicolor"

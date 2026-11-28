@@ -189,11 +189,17 @@ class FullscreenVisualizer(QWidget):
         f = QFont(self.font()); f.setPointSize(max(14, h // 40)); p.setFont(f)
         p.setPen(QColor(255, 255, 255, alpha))
         title = f"{self.track_text}" if self.track_text else ""
-        p.drawText(QRectF(24, h - 110, w - 48, 40), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
+        el = Qt.TextElideMode.ElideRight; left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        p.drawText(QRectF(24, h - 110, w - 48, 40), left, p.fontMetrics().elidedText(title, el, w - 48))
         f.setPointSize(max(11, h // 60)); p.setFont(f); p.setPen(QColor(200, 200, 200, alpha))
         mode = f"auto ({self.cycle}s)" if self.auto and self.cycle else "auto" if self.auto else "fixed"
-        p.drawText(QRectF(24, h - 70, w - 48, 30), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                   f"{self.effect.name}  ·  {mode}  ·  ← → change   Space auto   O overlay   " + ("double-click: fullscreen" if self.embedded else "Esc exit"))
+        state = f"{self.effect.name}  ·  {mode}"
+        p.drawText(QRectF(24, h - 70, w - 48, 30), left, state)
+        keys = "  ·  ".join(("← → change", "Space auto", "O overlay",
+                             "double-click: full screen" if self.embedded else "Esc exit"))
+        x = 24 + p.fontMetrics().horizontalAdvance(state + "      ")     # the keys a step dimmer than the state
+        p.setPen(QColor(200, 200, 200, alpha * 6 // 10))
+        p.drawText(QRectF(x, h - 70, max(0, w - 24 - x), 30), left, p.fontMetrics().elidedText(keys, el, max(0, w - 24 - x)))
 
     # ---- input
     def keyPressEvent(self, e):

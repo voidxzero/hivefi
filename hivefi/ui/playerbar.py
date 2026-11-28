@@ -100,29 +100,36 @@ class ArtButton(QWidget):
 
 
 class NowText(QWidget):
-    """Title on the first line, artist — album under it, elided to fit. A click goes to the album."""
+    """Title on the first line, artist — album under it, elided to fit. The title and the album go to the album,
+    the artist to the artist's albums."""
     clicked = pyqtSignal()
+    linkClicked = pyqtSignal(str)                      # "album" / "artist"
 
     def __init__(self):
         super().__init__()
         self.title = self.sub = ""
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.parts: list = []                          # (text, kind) of the second line, when it is artist — album
+        self._links: list = []; self._hot = None
+        self.setCursor(Qt.CursorShape.PointingHandCursor); self.setMouseTracking(True)
         self.setMinimumWidth(110)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
 
     def set_track(self, t):
         if not t:
-            self.title = self.sub = ""
+            self.title = self.sub = ""; self.parts = []
         else:
             self.title = t.get("title") or ""
-            self.sub = "  —  ".join(x for x in (t.get("artist") or "", t.get("album") or "") if x)
+            self.parts = [(x, k) for x, k in ((t.get("artist") or "", "artist"), (t.get("album") or "", "album")) if x]
+            if t.get("source") not in ("local", "remote"):
+                self.parts = [(x, None) for x, _k in self.parts]   # radio, podcasts: nowhere to go
+            self.sub = "  —  ".join(x for x, _k in self.parts)
         self.setToolTip("\n".join(x for x in (self.title, self.sub) if x))
         self.update()
 
     def set_stream_title(self, text):
         """Internet radio: the stream's own "Artist - Song" announcement."""
         if text:
-            self.sub = text; self.update()
+            self.sub = text; self.parts = [(text, None)]; self.update()
 
     def sizeHint(self):
         fm = self.fontMetrics()
@@ -137,14 +144,42 @@ class NowText(QWidget):
         p.setPen(self.palette().windowText().color())
         p.drawText(QRect(0, y, w, lh), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    fm.elidedText(self.title, Qt.TextElideMode.ElideRight, w))
-        p.setFont(self.font()); fm = p.fontMetrics()
-        dim = QColor(self.palette().windowText().color()); dim.setAlpha(150); p.setPen(dim)
-        p.drawText(QRect(0, y + lh, w, lh), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                   fm.elidedText(self.sub, Qt.TextElideMode.ElideRight, w))
+        dim = QColor(self.palette().windowText().color()); dim.setAlpha(150)
+        self._links = []; x = 0; sep = "  —  "; VC = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        for n, (text, kind) in enumerate(self.parts):
+            p.setFont(self.font()); fm = p.fontMetrics()
+            if n:
+                p.setPen(dim); p.drawText(QRect(x, y + lh, w - x, lh), VC, sep); x += fm.horizontalAdvance(sep)
+            if x >= w - 8:
+                break
+            hot = kind is not None and kind == self._hot
+            lf = QFont(self.font()); lf.setUnderline(hot); p.setFont(lf)
+            p.setPen(self.palette().windowText().color() if hot else dim)
+            shown = fm.elidedText(text, Qt.TextElideMode.ElideRight, w - x)
+            r = QRect(x, y + lh, fm.horizontalAdvance(shown), lh)
+            p.drawText(r, VC, shown)
+            if kind:
+                self._links.append((r, kind))
+            x = r.right() + 1
+
+    def _link_at(self, pos):
+        return next((k for r, k in self._links if r.contains(pos)), None)
+
+    def mouseMoveEvent(self, e):
+        hot = self._link_at(e.position().toPoint())
+        if hot != self._hot:
+            self._hot = hot; self.update()
+
+    def leaveEvent(self, e):
+        self._hot = None; self.update(); super().leaveEvent(e)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
+            link = self._link_at(e.position().toPoint())
+            if link:
+                self.linkClicked.emit(link)
+            else:
+                self.clicked.emit()
 
 
 def art_size(height):

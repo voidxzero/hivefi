@@ -6,10 +6,10 @@ import time
 from pathlib import Path
 
 from PyQt6 import sip
-from PyQt6.QtCore import QByteArray, QEvent, QEventLoop, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QByteArray, QEvent, QEventLoop, QObject, QRect, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (QAction, QActionGroup, QColor, QCursor, QDesktopServices, QIcon, QKeySequence, QLinearGradient,
                          QPainter, QPixmap, QShortcut)
-from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QDockWidget, QProxyStyle, QFileDialog, QInputDialog, QLabel,
+from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QDockWidget, QFileDialog, QInputDialog, QLabel,
                              QLineEdit, QListWidget, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton, QSlider,
                              QSplitter, QStackedWidget, QStatusBar, QStyle, QSystemTrayIcon, QTableView, QToolBar,
                              QSizePolicy, QTabWidget, QTreeWidget, QTreeWidgetItem, QToolButton, QVBoxLayout, QHBoxLayout, QWidget)
@@ -28,7 +28,7 @@ from .album_tracks import AlbumTracksView
 from .dialogs import TagDialog
 from .audio_dialog import AudioDialog
 from .duplicates_dialog import DuplicatesDialog
-from . import icons, shortcuts
+from . import anim, icons, shortcuts
 from .stats_dialog import StatsDialog
 from .devicesync_dialog import DeviceSyncDialog
 from .np_dialog import NowPlayingDialog
@@ -39,10 +39,11 @@ from .tools_dialogs import ConvertDialog, MissingDialog, OrganizeDialog, ReplayG
 from .equalizer import EqualizerPanel
 from .mini import MiniPlayer
 from .tabs_mixin import TabsMixin
+from .extra_panels import ExtraPanelsMixin
 from .panels_mixin import STATE_VERSION, PanelsMixin
 from .seekbar import STYLES as SEEK_STYLES
 from .visualizer import STYLES as VIS_STYLES
-from .models import COLUMNS, DEFAULT_HIDDEN, MIME, TrackModel, fmt_time
+from .models import COLUMNS, DEFAULT_HIDDEN, MIME, TrackModel, fmt_time, paint_empty
 from .panels import LyricsPanel, NowPlayingPanel, TrackInfoPanel, UpNextPanel
 from .smart_dialog import SmartDialog
 from .settings_dialog import SettingsDialog
@@ -159,50 +160,45 @@ class MenuWindow(QWidget):
         self.closed.emit(); super().closeEvent(e)
 
 
-class _WindowStyle(QProxyStyle):
-    """Draws a panel separator's grip only where there is a panel on both sides. The edge between the top panels
-    and the zero-height central anchor is a separator too, but dragging it does nothing: its row of dots sat just
-    above the player bar's own grip, two grips side by side."""
+class _TrackTable(QTableView):
+    def __init__(self, empty_text):
+        super().__init__(); self._empty = empty_text
 
-    def __init__(self):
-        super().__init__("Fusion")
-
-    def drawPrimitive(self, pe, opt, p, w=None):
-        if pe == QStyle.PrimitiveElement.PE_IndicatorDockWidgetResizeHandle and isinstance(w, QMainWindow):
-            r = opt.rect
-            sides = (((r.center().x(), r.top() - 3), (r.center().x(), r.bottom() + 3)) if r.width() > r.height()
-                     else ((r.left() - 3, r.center().y()), (r.right() + 3, r.center().y())))
-            docks = [d.geometry() for d in w.findChildren(QDockWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
-                     if d.isVisible() and not d.isFloating()]
-            if not all(any(g.contains(x, y) for g in docks) for x, y in sides):
-                return
-        super().drawPrimitive(pe, opt, p, w)
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.model() is not None and self.model().rowCount() == 0:
+            paint_empty(self, self._empty())
 
 
-_STYLE: list = []
+class _NavButtons(QObject):
+    """The mouse's back / forward side buttons anywhere in the window: Back / Forward in the library."""
+
+    def __init__(self, win):
+        super().__init__(win); self.win = win
+
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.Type.MouseButtonPress and isinstance(obj, QWidget) and obj.window() is self.win:
+            if e.button() == Qt.MouseButton.BackButton:
+                self.win._nav_go(-1); return True
+            if e.button() == Qt.MouseButton.ForwardButton:
+                self.win._nav_go(1); return True
+        return False
 
 
-def _window_style():
-    """One for the whole run: a window's style must outlive the window, and Qt does not own it."""
-    if not _STYLE:
-        _STYLE.append(_WindowStyle())
-    return _STYLE[0]
-
-
-class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
+class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
     def __init__(self, cfg: Config, db: Database):
         super().__init__()
         self.cfg, self.db = cfg, db
         self.api: Subsonic | None = None
         self._rebuild_api()
         self.setWindowTitle("Hivefi")
-        self.setStyle(_window_style())         # this window only, not its children
         self.resize(1280, 780)
         self.player = Player(self._resolve, cfg, self)
         self.player.set_volume(cfg.volume)
         self.player.shuffle, self.player.repeat = cfg.shuffle, cfg.repeat
         self.player.auto_dj = self._auto_dj_tracks if cfg.auto_dj else None
         sortkey.set_articles(cfg.ignore_articles)
+        anim.ENABLED[0] = bool(getattr(cfg, "animations", True))
         self.skin_tokens = skins.all_skins().get(cfg.skin) or skins.BUILTIN[skins.DEFAULT]
         self._quitting = False
         self.restart_requested = False
@@ -215,6 +211,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
 
         self._build_ui()
         self._build_menu()
+        self._nav_filter = _NavButtons(self); QApplication.instance().installEventFilter(self._nav_filter)
         self.shortcut_actions = shortcuts.collect(self.menuBar())
         self.shortcut_defaults = {k: shortcuts.portable(a.shortcut()) for k, a in self.shortcut_actions.items()}
         self.apply_shortcuts()
@@ -282,7 +279,17 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
             from .pages import NowPlayingPage, VisualizerPage
             pages[kind] = (VisualizerPage if kind == "visualizer" else NowPlayingPage)(self)
         pg = pages[kind]
+        was = pg.isVisible()
         self._place_page(pg); pg.show(); pg.raise_()
+        if not was:
+            anim.fade_in(pg, 220)                                # the page fades in over the library
+
+    def _fade_library(self):
+        """After a jump (a link, Back / Forward, another tab): the library panels fade in with the new view."""
+        if getattr(self, "_fade_lock", False):
+            return
+        for w in (self.top_stack, self.list_stack):
+            anim.fade_in(w, 170, 0.25)
 
     def _place_page(self, pg=None):
         """The page covers everything between the top toolbars (tabs...) and the bottom toolbar (player bar)."""
@@ -305,9 +312,25 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         super().resizeEvent(e)
         self._place_page()
 
+    def _dead_separator(self):
+        """The strip between the top panels and the zero-height central anchor: Qt draws it as a panel separator
+        (a row of grip dots just above the player bar's own grip) but dragging it does nothing."""
+        tops = [d.geometry() for d in self.findChildren(QDockWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
+                if d.isVisible() and not d.isFloating() and self.dockWidgetArea(d) == Qt.DockWidgetArea.TopDockWidgetArea]
+        if not tops:
+            return None
+        u = tops[0]
+        for g in tops[1:]:
+            u = u.united(g)
+        ext = self.style().pixelMetric(QStyle.PixelMetric.PM_DockWidgetSeparatorExtent, None, self)
+        return QRect(u.left(), u.bottom() + 1, u.width(), ext + 2)
+
     def paintEvent(self, e):
-        super().paintEvent(e)
+        super().paintEvent(e)                                    # Qt has painted the panel separators by now
         if not self.skin_tokens.get("glow"):
+            r = self._dead_separator()
+            if r is not None:
+                QPainter(self).fillRect(r, self.palette().window())
             return
         p = QPainter(self); r = self.rect()
         cover = getattr(self, "_last_cover", None)
@@ -428,11 +451,13 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         self.grid.playFrom.connect(lambda ts, i: self.player.play_list(ts, i))
         self.grid.expand = bool(self.cfg.grid_expand)
         self.grid.contextRequested.connect(self._grid_menu)
+        self.grid.navigate.connect(self._np_navigate)
         self.top_stack = QStackedWidget(); self.top_stack.addWidget(browser); self.top_stack.addWidget(AlbumsPage(self.grid))
 
         # track table
         self.model = TrackModel()
-        self.table = QTableView(); self.table.setModel(self.model)
+        self.table = _TrackTable(self._empty_text); self.table.setModel(self.model)
+        self.grid.empty_text = self._empty_text
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -459,6 +484,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_Return), self.table, self._play_selected,
                   context=Qt.ShortcutContext.WidgetShortcut)
         self.album_view = AlbumTracksView(self.model, self.table.selectionModel(), lambda: self.api)
+        self.album_view.navigate.connect(self._np_navigate)
         self.album_view.activated.connect(lambda r: self._on_double(self.model.index(r, 2)))
         self.album_view.contextMenu.connect(lambda gpos: self._track_menu(None, gpos))
         self.album_view.ratingClicked.connect(lambda r, star: self._rate_row(r, star))
@@ -505,6 +531,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         self.dock_eq = self._dock("Equalizer", self.eq_panel, "dock_eq", R)
         self.tabifyDockWidget(self.dock_next, self.dock_lyrics); self.tabifyDockWidget(self.dock_lyrics, self.dock_info)
         self._build_visualizer()
+        self._build_extras()                                     # View → Add Panel copies, before restoreState
         self.tabifyDockWidget(self.dock_info, self.dock_eq); self.tabifyDockWidget(self.dock_eq, self.dock_vis)
         for d in (self.dock_next, self.dock_lyrics, self.dock_info, self.dock_eq, self.dock_vis):
             d.hide()
@@ -592,17 +619,17 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         v.addSeparator()
         self.lib_menu = v.addMenu("Libraries"); self.lib_menu.aboutToShow.connect(self._build_lib_menu)
         pm = v.addMenu("Panels")
-        for d in (self.dock_sources, self.dock_browser, self.dock_tracks, self.dock_np, self.dock_next, self.dock_lyrics,
-                  self.dock_info, self.dock_eq, self.dock_vis):
-            pm.addAction(d.toggleViewAction())
-
-        pm.addSeparator()
+        self._panels_mark = pm.addSeparator()                     # the panels go above it, refreshed on opening:
+        pm.aboutToShow.connect(lambda: self._refresh_panels_menu(pm))   # added copies come and go
+        self._refresh_panels_menu(pm)
         for tb in self.toolbars:
             pm.addAction(tb.toggleViewAction())
         pm.addSeparator()
         self.act_edit = pm.addAction("Edit Mode", QKeySequence("Ctrl+Shift+E")); self.act_edit.setCheckable(True)
         self.act_edit.setChecked(self.edit_mode); self.act_edit.toggled.connect(self._set_edit_mode)
         pm.addAction("Reset Layout", self._reset_layout)
+        am = v.addMenu("Add Panel"); am.aboutToShow.connect(lambda: self._fill_add_panel_menu(am))
+        rm = v.addMenu("Remove Panel"); rm.aboutToShow.connect(lambda: self._fill_remove_panel_menu(rm))
         self.layout_menu = v.addMenu("Layouts"); self.layout_menu.aboutToShow.connect(self._build_layout_menu)
         v.addAction("Customize Player Bar…", self.customize_player_bar)
         sm = v.addMenu("Seek Bar Style"); sg = QActionGroup(self)
@@ -637,6 +664,8 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         v.addAction("Close Tab", QKeySequence("Ctrl+W"), lambda: self._close_tab())
         v.addAction("Visualizer Tab", lambda: self._open_page("visualizer"))
         v.addAction("Now Playing Tab", lambda: self._open_page("nowplaying"))
+        v.addAction("Back", QKeySequence("Alt+Left"), lambda: self._nav_go(-1))
+        v.addAction("Forward", QKeySequence("Alt+Right"), lambda: self._nav_go(1))
         self.skin_menu = v.addMenu("Skin"); self._build_skin_menu()
         v.addSeparator()
         v.addAction("Mini Player", QKeySequence("Ctrl+M"), self._enter_mini)
@@ -662,7 +691,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
 
     def _connect_player(self):
         P = self.player
-        P.stateChanged.connect(lambda _p: self.np_panel.set_context(self._np_context()))
+        P.stateChanged.connect(lambda _p: [v.set_context(self._np_context()) for v in self._views("np")])
         P.positionChanged.connect(self.lyrics_panel.set_position)
         self.lyrics_panel.seekRequested.connect(P.seek)
         self.lyrics_panel.searchOnline.connect(lambda: self._refresh_lyrics(force_online=True))
@@ -867,10 +896,23 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         if dlg.exec():
             self.cfg.np_fields = dlg.result_fields() or ["title"]
             self.cfg.np_labels = dlg.labels.isChecked()
-            self.cfg.save(); self.np_panel.render()
+            self.cfg.save()
+            for v in self._views("np"):
+                v.render()
 
     def show_in_library(self, genre=None, artist=None, album=None, search=None, track=None):
         """Jump to a place in the library: the Genre / Artist / Album selection, or a search, with a track highlighted."""
+        if getattr(self, "_page_shown", None):                   # from the Now Playing / Visualizer page: show the
+            lib = next((i for i, t in enumerate(self.tabs)       # place in a library tab, not under the page
+                        if t is None or not t.get("page")), None)
+            self._fade_lock = True                               # one fade, after the jump below, not two
+            try:
+                if lib is None:
+                    self._new_tab()
+                else:
+                    self.tab_bar.setCurrentIndex(lib)
+            finally:
+                self._fade_lock = False
         self._search_timer.stop()                                # a search typed a moment ago must not undo this jump
         self._nav_remember()
         if getattr(self, "_grid_timer", None):
@@ -891,6 +933,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
             row = self.model.row_of(track["id"])
             if row is not None:
                 self._reveal_row(row, select=True)
+        self._fade_library()
         return True
 
     def _np_navigate(self, kind, t):
@@ -917,7 +960,9 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
     def _on_stream_title(self, title):
         cur = self.player.current
         if cur and cur["source"] == "radio":
-            self.np_panel.set_stream_title(title); self.pb_now.set_stream_title(title)
+            for v in self._views("np"):
+                v.set_stream_title(title)
+            self.pb_now.set_stream_title(title)
             self.setWindowTitle(f'{title} — {cur["title"]}')
             self.statusBar().showMessage(f"♪ {title}", 8000)
             self._notify_track(cur, title=title)
@@ -1102,6 +1147,13 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
             self._grid_timer.start()
         self._update_status()
 
+    def _empty_text(self):
+        lbl = getattr(self, "status_lbl", None)
+        if lbl is None or lbl.text().startswith("Loading"):          # still filling the lists at start-up
+            return ""
+        q = self.search.text().strip() if hasattr(self, "search") else ""
+        return f"Nothing matches \u201c{q}\u201d" if q else "Nothing here yet"
+
     def _update_status(self):
         """MusicBee's status line: what is listed (albums, size, days) and how long the queue still runs."""
         rows = self.model.tracks
@@ -1115,7 +1167,7 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
             left = sum((q[i]["duration"] or 0) for i in self.player.upcoming() if i != self.player.index) \
                 + max(0.0, ((q[self.player.index]["duration"] or 0) - self.player.mp.position() / 1000))
         length = f"{secs / 86400:.1f} days" if secs >= 86400 else fmt_time(secs)   # "0.1 days" says little
-        text = f"{albums} album{'' if albums == 1 else 's'}, {sz}, {length}"
+        text = f"{albums} album{'' if albums == 1 else 's'}, {sz}, {length}" if rows else "No tracks"
         self.status_lbl.setText(text + (f"  /  queued: {fmt_time(left)}" if left else ""))
 
     # ------------------------------------------------------- playback UI
@@ -1154,7 +1206,8 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         self.model.set_playing(t["id"] if t else None)
         self.grid.set_playing(t["id"] if t else None)
         self._refresh_next()
-        self.np_panel.set_track(t, self._np_context())
+        for v in self._views("np"):
+            v.set_track(t, self._np_context())
         if not t:
             self.setWindowTitle("Hivefi"); self.now_lbl.setText(""); self.mini.art.set_art(None)
             self.pb_now.set_track(None); self.pb_art.set_art(None)
@@ -1175,7 +1228,8 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         if token != self._art_token: return
         pm = QPixmap()
         ok = bool(data) and pm.loadFromData(data)
-        self.np_panel.art.set_art(pm if ok else None)
+        for v in self._views("np"):
+            v.art.set_art(pm if ok else None)
         self.mini.art.set_art(pm if ok else None)
         self.pb_art.set_art(pm if ok else None)
         self._last_cover = pm if ok else None
@@ -1374,6 +1428,27 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         self._kick_flush()
 
     # ------------------------------------------------------- menus
+    def _add_goto(self, m, t, album=True):
+        """A "Go to" submenu: the album, the artist's albums, the genre or the year of track t."""
+        if not t or t.get("source") not in ("local", "remote"):
+            return
+        def short(x):
+            return x if len(x) <= 40 else x[:39] + "…"
+        g = m.addMenu("Go to")
+        aa = t.get("_aa") or t.get("album_artist") or t.get("artist")
+        if album and t.get("album"):
+            g.addAction(f"Album: {short(t['album'])}", lambda: self._np_navigate("album", t))
+        if aa:
+            g.addAction(f"Artist: {short(aa)}", lambda: self._np_navigate("album_artist", t))
+        if album and t.get("artist") and t["artist"] != aa:      # an album's menu: its first track says nothing
+            g.addAction(f"Track artist: {short(t['artist'])}", lambda: self._np_navigate("artist", t))
+        if t.get("genre"):
+            g.addAction(f"Genre: {short(t['genre'])}", lambda: self._np_navigate("genre", t))
+        if t.get("year"):
+            g.addAction(f"Year: {t['year']}", lambda: self._np_navigate("year", t))
+        if album and t.get("composer"):
+            g.addAction(f"Composer: {short(t['composer'])}", lambda: self._np_navigate("composer", t))
+
     def _track_menu(self, pos, gpos=None):
         sel = self._selected()
         if not sel: return
@@ -1404,6 +1479,8 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
                         lambda: [self._delete_station(-t["id"], ask=False) for t in sel])
             m.exec(gpos); return
         m.addSeparator()
+        if len({(t.get("_ak"), t.get("artist")) for t in sel}) == 1:   # one album and artist: where to go is clear
+            self._add_goto(m, sel[0])
         rm = m.addMenu("Rating")
         for r in range(6):
             rm.addAction("★" * r if r else "No rating", lambda r=r: self.set_rating(sel, r))
@@ -2082,6 +2159,12 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         self.refresh_playlists(); self.load_source()
 
     # ------------------------------------------------ panels / views / skins
+    def _refresh_panels_menu(self, pm):
+        for a in getattr(self, "_panel_actions", []):
+            pm.removeAction(a)
+        self._panel_actions = [d.toggleViewAction() for d in self._all_docks()]
+        pm.insertActions(self._panels_mark, self._panel_actions)
+
     def _dock(self, title, widget, name, area):
         d = QDockWidget(title, self); d.setObjectName(name); d.setWidget(widget)
         d.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable
@@ -2093,8 +2176,9 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         self._apply_builtin_layout("Default")
 
     def _refresh_next(self):
-        if self.dock_next.isVisible():
-            self.next_panel.refresh(self.player.queue, self.player.index, self.player.upcoming())
+        if self._kind_visible("next"):
+            for v in self._views("next"):
+                v.refresh(self.player.queue, self.player.index, self.player.upcoming())
 
     def _on_queue_changed(self):
         self._refresh_next(); self._update_status()
@@ -2103,9 +2187,10 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
             self.load_source(keep=True); sb.setValue(y)
 
     def _sel_changed(self):
-        if self.dock_info.isVisible():
+        if self._kind_visible("info"):
             sel = self._selected()
-            self.info_panel.set_tracks(sel or ([self.player.current] if self.player.current else []))
+            for v in self._views("info"):
+                v.set_tracks(sel or ([self.player.current] if self.player.current else []))
 
     def _set_view_mode(self, mode, initial=False):
         mode = mode if mode in ("browser", "albums") else "browser"
@@ -2164,6 +2249,8 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         pm.addAction("New Playlist…", lambda: self._new_playlist(tracks))
         for p in self.db.playlists():
             pm.addAction(p["name"], lambda p=p: self._add_to_playlist(p["id"], tracks))
+        if tracks:
+            m.addSeparator(); self._add_goto(m, tracks[0], album=False)
         m.exec(gpos)
 
     def _header_menu(self, pos):
@@ -2421,18 +2508,19 @@ class MainWindow(PanelsMixin, TabsMixin, QMainWindow):
         self._refresh_lyrics()
 
     def _refresh_lyrics(self, force_online=False):
-        if not self.dock_lyrics.isVisible(): return
+        if not self._kind_visible("lyrics"): return
         t = self.player.current
+        show = lambda title, txt: [v.show_lyrics(title, txt) for v in self._views("lyrics")] or True
         if not t:
-            self.lyrics_panel.show_lyrics("", ""); return
+            show("", ""); return
         tc, api = dict(t), self.api
         title = f'{t["artist"]} – {t["title"]}'
-        self.lyrics_panel.show_lyrics(title, "Loading…")
+        show(title, "Loading…")
         online = force_online or self.cfg.lyrics_online
         save = self.cfg.lyrics_save_sidecar
         w = Worker(lambda _p: lyrics.find_lyrics(tc, api, online=online, save_sidecar=save), self)
         w.done.connect(lambda txt, tid=t["id"]: self.player.current and self.player.current["id"] == tid
-                       and self.lyrics_panel.show_lyrics(title, txt))
+                       and show(title, txt))
         self._run(w)
 
     # --------------------------------------------------- background jobs
@@ -2788,9 +2876,29 @@ def apply_ui_scale(cfg, env=os.environ):
         env.pop("QT_SCALE_FACTOR", None)
 
 
+REMOTE = {"--play-pause": "PlayPause", "--next": "Next", "--previous": "Previous", "--stop": "Stop"}
+
+
+def remote_command(argv):
+    """`hivefi --play-pause` (or --next, --previous, --stop), used by the launcher's right-click actions in the
+    taskbar / app menu: pass it to the Hivefi that is running, over MPRIS. True when one took it."""
+    cmd = next((REMOTE[a] for a in argv[1:] if a in REMOTE), None)
+    if cmd is None:
+        return False
+    from PyQt6.QtDBus import QDBusConnection, QDBusInterface
+    bus = QDBusConnection.sessionBus()
+    if not bus.isConnected():
+        return False
+    iface = QDBusInterface("org.mpris.MediaPlayer2.hivefi", "/org/mpris/MediaPlayer2",
+                           "org.mpris.MediaPlayer2.Player", bus)
+    return iface.isValid() and not iface.call(cmd).errorMessage()
+
+
 def main():
     apply_ui_scale(Config.load())
     app = QApplication(sys.argv)
+    if remote_command(sys.argv):                    # a taskbar action for the Hivefi that is already open
+        sys.exit(0)
     install_crash_log()
     app.setApplicationName("hivefi"); app.setDesktopFileName("hivefi")
     app.setWindowIcon(icons.app_icon())
@@ -2799,6 +2907,14 @@ def main():
     db = Database(data_dir() / "library.db")
     win = MainWindow(cfg, db)
     win.show()
+    if any(a in ("--play-pause", "--next") for a in sys.argv[1:]):   # Hivefi was not open: start, then play
+        def play_when_ready(tries=[40]):
+            if win.player.current is not None:
+                if win.player.mp.playbackState() != win.player.mp.PlaybackState.PlayingState:
+                    win.player.toggle()
+            elif win.player.current is None and tries[0] > 0:
+                tries[0] -= 1; QTimer.singleShot(250, play_when_ready)
+        QTimer.singleShot(500, play_when_ready)
     code = app.exec()
     if any(w.isRunning() for w in _ORPHANS) and not win.restart_requested:
         os._exit(code)                              # a request that never returned must not hold up (or abort) the exit

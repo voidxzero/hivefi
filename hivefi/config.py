@@ -137,6 +137,8 @@ class Config:
     lastfm_love_stars: bool = False      # starring a song also loves it on Last.fm
     notify_track: bool = False           # a desktop notification when the song changes
     notify_only_inactive: bool = True    # ... but not while the Hivefi window is in front
+    animations: bool = True              # short fades on tab switches, jumps and opened albums
+    extra_panels: list = field(default_factory=list)   # View → Add Panel copies: {"id", "kind", own settings}
     np_fields: list = field(default_factory=lambda: ["title", "artist", "album"])   # what Now Playing shows, in order
     np_labels: bool = False              # ... with the name of each field in front
     check_updates: bool = True           # look for a newer version on GitHub at startup

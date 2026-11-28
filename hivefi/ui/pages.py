@@ -3,11 +3,12 @@
 * VisualizerPage: the visualizer effects drawn inside the window instead of only fullscreen;
 * NowPlayingPage: the cover blurred into a background, the cover with the previous ones fanned out behind it, the
   title, the queue, a waveform seek bar and a small spectrum."""
-from PyQt6.QtCore import QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEasingCurve, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPixmap
 from PyQt6.QtWidgets import QVBoxLayout, QWidget
 
 from .. import art, vizfx
+from . import anim
 from .album_tracks import album_key
 from .models import fmt_time
 from .panels import blurred
@@ -45,7 +46,7 @@ class VisualizerPage(QWidget):
         self.viz.timer.stop()
         w = self.win
         if self._was_active is not None:
-            w.cfg.vis_active = bool(self._was_active or w.dock_vis.toggleViewAction().isChecked())
+            w.cfg.vis_active = bool(self._was_active or w._kind_visible("vis"))
             w.player.configure(relook=False)
             self._was_active = None
 
@@ -115,10 +116,24 @@ class NowPlayingPage(QWidget):
         win.player.trackChanged.connect(self._track_changed)
         self._timer = QTimer(self, interval=250, timeout=self._poll)
         self._was_active = None
+        self._links: list = []                                # (rect, kind): title / album / artist go there
+        self._rows: list = []                                 # (rect, queue row) of the queue on the right
+        self._hot = None
+        self._prev = None                                     # (cover, bg) of the track before, while crossfading
+        self._mix = 1.0
+        self._xfade = QVariantAnimation(self); self._xfade.setDuration(380)
+        self._xfade.setStartValue(0.0); self._xfade.setEndValue(1.0)
+        self._xfade.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        self._xfade.valueChanged.connect(lambda v: (setattr(self, "_mix", float(v)), self.update()))
+        self._xfade.finished.connect(lambda: setattr(self, "_prev", None))
 
     # ---- data
     def set_cover(self, pm: QPixmap | None):
-        self.cover = pm if pm is not None and not pm.isNull() else None
+        new = pm if pm is not None and not pm.isNull() else None
+        if anim.ENABLED[0] and self.isVisible() and self.cover is not None and new is not None \
+                and new.cacheKey() != self.cover.cacheKey():      # the next song: crossfade the covers
+            self._prev = (self.cover, self.bg); self._mix = 0.0; self._xfade.stop(); self._xfade.start()
+        self.cover = new
         self.bg = None
         if self.cover is not None:
             self.bg = blurred(self.cover)
@@ -168,6 +183,34 @@ class NowPlayingPage(QWidget):
         if d:
             self.win.player.seek(int(frac * d))
 
+    def _hit(self, pos):
+        for r, kind in self._links:
+            if r.contains(pos):
+                return kind
+        for r, i in self._rows:
+            if r.contains(pos):
+                return ("row", i)
+        return None
+
+    def mouseMoveEvent(self, e):
+        hot = self._hit(e.position().toPoint())
+        if hot != self._hot:
+            self._hot = hot; self.update()
+            self.setCursor(Qt.CursorShape.PointingHandCursor if hot else Qt.CursorShape.ArrowCursor)
+
+    def leaveEvent(self, e):
+        self._hot = None; self.update(); super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        hot = self._hit(e.position().toPoint())
+        if e.button() == Qt.MouseButton.LeftButton and isinstance(hot, str):   # the title, album or artist
+            self.win._np_navigate(hot, self.win.player.current)
+
+    def mouseDoubleClickEvent(self, e):
+        hot = self._hit(e.position().toPoint())
+        if e.button() == Qt.MouseButton.LeftButton and isinstance(hot, tuple):  # a song of the queue: play it
+            self.win.player.jump(hot[1])
+
     def _poll(self):
         mp = self.win.player.mp
         d = mp.duration()
@@ -188,7 +231,7 @@ class NowPlayingPage(QWidget):
         super().hideEvent(e); self._timer.stop()
         w = self.win
         if self._was_active is not None:
-            w.cfg.vis_active = bool(self._was_active or w.dock_vis.toggleViewAction().isChecked())
+            w.cfg.vis_active = bool(self._was_active or w._kind_visible("vis"))
             w.player.configure(relook=False); self._was_active = None
 
     def resizeEvent(self, e):
@@ -204,8 +247,13 @@ class NowPlayingPage(QWidget):
         p = QPainter(self); w, h = self.width(), self.height()
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         p.fillRect(self.rect(), QColor(24, 24, 28))
+        prev = self._prev if self._mix < 1.0 else None
+        if prev is not None and prev[1] is not None:
+            p.drawPixmap(self.rect(), prev[1])
         if self.bg is not None:
-            p.drawPixmap(self.rect(), self.bg)
+            p.setOpacity(self._mix if prev is not None else 1.0)
+            p.drawPixmap(self.rect(), self.bg); p.setOpacity(1.0)
+        if self.bg is not None or (prev is not None and prev[1] is not None):
             p.fillRect(self.rect(), QColor(0, 0, 0, 70))       # white text stays readable on a light cover
         P = self.win.player; t = P.current
         side = int(min(h - 260, w * 0.32)); side = max(120, side)
@@ -222,8 +270,11 @@ class NowPlayingPage(QWidget):
             else:
                 p.fillRect(r, QColor(255, 255, 255, 25))
         cover_r = QRect(x0, y0, side, side)
+        if prev is not None and prev[0] is not None:
+            p.drawPixmap(cover_r, prev[0])
         if self.cover is not None:
-            p.drawPixmap(cover_r, self.cover)
+            p.setOpacity(self._mix if prev is not None else 1.0)
+            p.drawPixmap(cover_r, self.cover); p.setOpacity(1.0)
         else:
             p.fillRect(cover_r, QColor(60, 60, 66))
             f = QFont(self.font()); f.setPixelSize(max(24, side // 3)); p.setFont(f); p.setPen(QColor(255, 255, 255, 60))
@@ -233,11 +284,19 @@ class NowPlayingPage(QWidget):
         el = Qt.TextElideMode.ElideRight
         if t:
             tw = max(side, int(w * 0.52) - x0 - 24)             # never runs into the queue
-            f = QFont(self.font()); f.setPointSizeF(f.pointSizeF() * 2.0); p.setFont(f); p.setPen(white)
-            p.drawText(QRect(x0, y0 + side + 18, tw, 40), left, p.fontMetrics().elidedText(t["title"] or "", el, tw))
-            f.setPointSizeF(self.font().pointSizeF() * 1.15); p.setFont(f); p.setPen(QColor(255, 255, 255, 215))
-            p.drawText(QRect(x0, y0 + side + 62, tw, 24), left, p.fontMetrics().elidedText(t["album"] or "", el, tw))
-            p.drawText(QRect(x0, y0 + side + 88, tw, 24), left, p.fontMetrics().elidedText(t["artist"] or "", el, tw))
+            self._links = []
+
+            def link(text, rect, kind, font, color):
+                font = QFont(font); font.setUnderline(self._hot == kind); p.setFont(font)
+                p.setPen(white if self._hot == kind else color)
+                shown = p.fontMetrics().elidedText(text or "", el, rect.width())
+                p.drawText(rect, left, shown)
+                self._links.append((QRect(rect.x(), rect.y(), p.fontMetrics().horizontalAdvance(shown), rect.height()), kind))
+            f = QFont(self.font()); f.setPointSizeF(f.pointSizeF() * 2.0)
+            link(t["title"], QRect(x0, y0 + side + 18, tw, 40), "track", f, white)
+            f.setPointSizeF(self.font().pointSizeF() * 1.15)
+            link(t["album"], QRect(x0, y0 + side + 62, tw, 24), "album", f, QColor(255, 255, 255, 215))
+            link(t["artist"], QRect(x0, y0 + side + 88, tw, 24), "artist", f, QColor(255, 255, 255, 215))
         else:
             p.setPen(QColor(255, 255, 255, 170)); p.setFont(self.font())
             p.drawText(QRect(x0, y0 + side + 18, side, 30), left, "Nothing is playing")
@@ -246,11 +305,15 @@ class NowPlayingPage(QWidget):
         f = QFont(self.font()); p.setFont(f)
         rows = max(1, (h - 260) // 37)
         start = max(0, min(P.index - 2, len(P.queue) - rows)) if P.queue else 0
+        self._rows = []
         shown = range(start, min(len(P.queue), start + rows))
         one_artist = len({P.queue[i]["artist"] for i in shown}) == 1   # an album: the artist on every row only
         for n, i in enumerate(shown):                                  # pushes the titles out of sight
             q = P.queue[i]; y = ry + n * 37
             cur = i == P.index
+            self._rows.append((QRect(rx, y, rw, 30), i))
+            if self._hot == ("row", i) and not cur:
+                p.fillRect(QRect(rx - 8, y + 1, rw + 16, 28), QColor(255, 255, 255, 22))
             p.setPen(QColor(255, 255, 255, 255 if cur else 175))
             fb = QFont(f); fb.setBold(cur); p.setFont(fb)
             p.drawText(QRect(rx, y, 40, 30), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"{i + 1}.")

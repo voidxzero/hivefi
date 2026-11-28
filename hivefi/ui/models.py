@@ -2,7 +2,7 @@ import json
 import time
 
 from PyQt6.QtCore import QAbstractTableModel, QMimeData, QModelIndex, Qt
-from PyQt6.QtGui import QBrush, QColor
+from PyQt6.QtGui import QBrush, QColor, QPainter
 
 from ..searchquery import Query
 from ..sortkey import sort_name
@@ -28,6 +28,15 @@ def fmt_time(sec):
     h, r = divmod(sec, 3600)
     m, s = divmod(r, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def paint_empty(view, text):
+    """A dim line in the middle of an empty list, so an empty search reads as "nothing found", not as broken."""
+    if not text:
+        return
+    p = QPainter(view.viewport()); c = QColor(view.palette().text().color()); c.setAlpha(120); p.setPen(c)
+    p.drawText(view.viewport().rect().adjusted(16, 0, -16, 0),
+               int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap), text)
 
 
 _FLAGS = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDragEnabled

@@ -110,6 +110,7 @@ class PanelsMixin:
             return box
         self.pb_art = ArtButton(); self.pb_art.clicked.connect(lambda: self._np_navigate("album", self.player.current))
         self.pb_now = NowText(); self.pb_now.clicked.connect(lambda: self._np_navigate("album", self.player.current))
+        self.pb_now.linkClicked.connect(lambda kind: self._np_navigate(kind, self.player.current))
         self.btn_eq = QToolButton(); self.btn_eq.setText("EQ"); self.btn_eq.setAutoRaise(True)
         self.btn_eq.setToolTip("Show the equalizer"); self.btn_eq.clicked.connect(lambda: self.show_equalizer())
         parts = {"art": self.pb_art, "nowplaying": self.pb_now, "prev": tool(self.act_prev), "play": tool(self.act_play),
@@ -304,7 +305,8 @@ class PanelsMixin:
         fs.set_track(self.player.current)
         was_active = c.vis_active
         c.vis_active = True
-        self.vis.set_paused(True)                              # the panel behind it would keep drawing every frame
+        for v in self._views("vis"):
+            v.set_paused(True)                                 # the panels behind it would keep drawing every frame
         self.player.configure(relook=False)                    # the analysers must be posting while it is shown
         def closed():
             try:
@@ -312,8 +314,9 @@ class PanelsMixin:
             except TypeError:
                 pass
             self.fs_vis = None
-            self.vis.set_paused(False)
-            c.vis_active = bool(was_active or self.dock_vis.toggleViewAction().isChecked())
+            for v in self._views("vis"):
+                v.set_paused(False)
+            c.vis_active = bool(was_active or self._kind_visible("vis"))
             self.player.configure(relook=False)
             c.save()
             fs.deleteLater()
@@ -330,19 +333,21 @@ class PanelsMixin:
     def _vis_options(self):
         self.cfg.vis_bars, self.cfg.vis_peaks = self.vis.n_bars, self.vis.peaks_on
 
-    def _vis_visible(self, visible):
+    def _vis_visible(self, _visible=None):
+        visible = self._kind_visible("vis") if hasattr(self, "_extras") else bool(_visible)   # any visualizer panel
         if self.cfg.vis_active != bool(visible):
             self.cfg.vis_active = bool(visible)
             self.player.configure(relook=False)         # switches the analysers' message posting on/off, no rebuild
 
     def _update_vis_availability(self):
         c, mp = self.cfg, self.player.mp
-        self.vis.rate = int(c.output_rate or 44100)
-        self.vis.available = bool(mp.engine == "gst" and c.vis_enabled and not c.bit_perfect)
-        self.vis.note = ("Bit-perfect mode bypasses all processing, including the analysers." if c.bit_perfect else
-                         "The visualizer is switched off in Preferences → General." if not c.vis_enabled else
-                         "The visualizer needs the GStreamer audio engine (spectrum/level plugins).")
-        self.vis.update()
+        for v in (self._views("vis") if hasattr(self, "np_panel") else [self.vis]):
+            v.rate = int(c.output_rate or 44100)
+            v.available = bool(mp.engine == "gst" and c.vis_enabled and not c.bit_perfect)
+            v.note = ("Bit-perfect mode bypasses all processing, including the analysers." if c.bit_perfect else
+                      "The visualizer is switched off in Preferences → General." if not c.vis_enabled else
+                      "The visualizer needs the GStreamer audio engine (spectrum/level plugins).")
+            v.update()
 
     # ------------------------------------------------------------------ edit mode
     edit_mode = False                  # never persisted: the app always starts with the layout locked
@@ -416,8 +421,7 @@ class PanelsMixin:
 
     def _fill_panels_menu(self, menu):
         menu.clear()
-        for d in (self.dock_sources, self.dock_browser, self.dock_tracks, self.dock_np, self.dock_next, self.dock_lyrics,
-                  self.dock_info, self.dock_eq, self.dock_vis):
+        for d in self._all_docks():
             menu.addAction(d.toggleViewAction())
         menu.addSeparator()
         for tb in self.toolbars:
@@ -455,7 +459,11 @@ class PanelsMixin:
                 for o in others:
                     tm.addAction(o.windowTitle(), lambda o=o: self.tabifyDockWidget(o, dock))
         m.addSeparator()
-        m.addAction("Close", dock.close)
+        pid = dock.property("hf_extra")
+        if pid:                                                  # an added copy: closing removes it for good
+            m.addAction("Remove This Panel", lambda: self.remove_panel(pid))
+        else:
+            m.addAction("Close", dock.close)
         m.exec(dock.mapToGlobal(pos))
 
     def _apply_edit_state(self):
@@ -472,8 +480,7 @@ class PanelsMixin:
         """Every panel and toolbar with where it is now: {key, title, kind, visible, location, tab_with}."""
         out = []
         names = {v: k for k, v in self.AREAS.items()}
-        for d in (self.dock_sources, self.dock_browser, self.dock_tracks, self.dock_np, self.dock_next, self.dock_lyrics,
-                  self.dock_info, self.dock_eq, self.dock_vis):
+        for d in self._all_docks():
             tabbed = [o for o in self.tabifiedDockWidgets(d)]
             out.append({"key": d.objectName(), "title": d.windowTitle(), "kind": "dock", "obj": d,
                         "visible": d.toggleViewAction().isChecked(),
@@ -643,7 +650,9 @@ class PanelsMixin:
         idx = self.model.index(row, 2)
         if select:
             self.table.selectRow(row)
+        hsb = self.table.horizontalScrollBar(); x = hsb.value()   # only up and down: scrolling sideways to the
         self.table.scrollTo(idx, self.table.ScrollHint.PositionAtCenter if center else self.table.ScrollHint.PositionAtTop)
+        hsb.setValue(x)                                           # Title column hid the # column on its left
         self.album_view.scroll_to_row(row, center=center)
 
     def _apply_view_state(self, s):

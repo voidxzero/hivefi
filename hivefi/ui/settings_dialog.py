@@ -283,6 +283,8 @@ class SettingsDialog(QDialog):
         self.close_tray = QCheckBox("Keep playing in the tray when the window is closed")
         self.close_tray.setChecked(cfg.close_to_tray)
         self.write_rt = QCheckBox("Write star ratings into local files' tags"); self.write_rt.setChecked(cfg.write_ratings)
+        self.anims = QCheckBox("Animations (short fades when switching tabs, jumping and opening albums)")
+        self.anims.setChecked(cfg.animations)
         self.updates = QCheckBox("Check for updates on startup"); self.updates.setChecked(cfg.check_updates)
         self.gh_token = QLineEdit(cfg.github_token); self.gh_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.gh_token.setPlaceholderText("GitHub token (optional; defaults to the gh CLI login)")
@@ -334,7 +336,7 @@ class SettingsDialog(QDialog):
             lbl = QLabel(text); lbl.setWordWrap(True); lbl.setObjectName("hint"); return lbl
         gen = QWidget(); gl = QVBoxLayout(gen)
         gl.addWidget(group("Window", self.own_bar, self.menu_sep, ("Interface scale:", self.ui_scale), self.tray,
-                           self.close_tray, self.notify_on, idle_row))
+                           self.close_tray, self.notify_on, idle_row, self.anims))
         gl.addWidget(group("Start-up", self.resume, self.vis_on, self.updates, self.gh_token))
         art = QHBoxLayout(); art.addWidget(QLabel("Ignore leading words:")); art.addWidget(self.articles, 1)
         gl.addWidget(group("Library", art, hint("Comma separated: with \"the\", The Beatles sort under B."),
@@ -508,5 +510,7 @@ class SettingsDialog(QDialog):
         c.listenbrainz_url = self.lb_url.text().strip() or "https://api.listenbrainz.org"
         c.resume_mode, c.vis_enabled = self.resume.currentData(), self.vis_on.isChecked()
         c.write_ratings = self.write_rt.isChecked()
+        c.animations = self.anims.isChecked()
+        from . import anim; anim.ENABLED[0] = c.animations
         c.check_updates, c.github_token = self.updates.isChecked(), self.gh_token.text().strip()
         c.save()

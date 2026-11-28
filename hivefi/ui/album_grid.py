@@ -2,14 +2,15 @@
 import math
 
 from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, QRunnable, QSize, Qt, QThreadPool, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QPolygon
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap, QPolygon
 from PyQt6.QtWidgets import (QAbstractItemView, QListView, QListWidget, QListWidgetItem, QStyledItemDelegate,
                              QToolTip, QVBoxLayout, QWidget)
 
 from .. import art
+from . import anim
 from ..albums import title_of
 from ..sortkey import sort_name
-from .models import fmt_time
+from .models import fmt_time, paint_empty
 from .panels import BORDER, border_color, with_border
 
 ICON = 150
@@ -73,8 +74,10 @@ class _FlatDelegate(QStyledItemDelegate):
         fm = p.fontMetrics()
         p.drawText(QRect(cover.x(), cover.bottom() + 6, ICON, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    fm.elidedText(title, Qt.TextElideMode.ElideRight, ICON))
-        small = QFont(option.font); p.setFont(small)
-        dim = QColor(option.palette.text().color()); dim.setAlpha(105); p.setPen(dim)
+        small = QFont(option.font)
+        hot = getattr(self.parent(), "_hot_artist", -1) == index.row()    # the artist is a link to their albums
+        small.setUnderline(hot); p.setFont(small)
+        dim = QColor(option.palette.text().color()); dim.setAlpha(220 if hot else 105); p.setPen(dim)
         p.drawText(QRect(cover.x(), cover.bottom() + 24, ICON, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    p.fontMetrics().elidedText(artist, Qt.TextElideMode.ElideRight, ICON))
         p.restore()
@@ -134,6 +137,7 @@ class AlbumExpansion(QWidget):
     trackActivated = pyqtSignal(int)                 # index into .tracks
     trackContext = pyqtSignal(int, object)           # index, global pos
     closed = pyqtSignal()
+    linkClicked = pyqtSignal(str)                    # "album_artist" / "year" / "genre": the details line was clicked
     PAD, ART, ROW, HEAD, COL_MIN, NOTCH = 18, 190, 24, 64, 290, 9
 
     def __init__(self, parent=None):
@@ -145,6 +149,8 @@ class AlbumExpansion(QWidget):
         self.notch_x = 40
         self.playing_id = None
         self._hot = -1
+        self._links: list = []                        # (rect, kind) of the clickable parts of the details line
+        self._hot_link = None
 
     # ---- contents
     def set_album(self, tracks, cover=None):
@@ -222,11 +228,27 @@ class AlbumExpansion(QWidget):
         years = sorted({t["year"] for t in ts if t.get("year")})
         genres = list(dict.fromkeys(t["genre"] for t in ts if t.get("genre")))
         total = sum(t.get("duration") or 0 for t in ts)
-        bits = [artist] + ([str(years[0])] if years else []) + genres[:1]
-        bits.append(f"{len(ts)} track{'s' if len(ts) != 1 else ''}, {fmt_time(total)}")
-        p.setPen(dim)
-        p.drawText(QRect(x0, N + P + 24, tw, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                   fm.elidedText("  ·  ".join(b for b in bits if b), Qt.TextElideMode.ElideRight, tw))
+        bits = [(artist, "album_artist")] + ([(str(years[0]), "year")] if years else []) + \
+            ([(genres[0], "genre")] if genres else [])
+        bits.append((f"{len(ts)} track{'s' if len(ts) != 1 else ''}, {fmt_time(total)}", None))
+        # the artist, year and genre are links (to the artist's albums...): each part is drawn on its own
+        self._links = []; x = x0; y = N + P + 24; end = x0 + tw; sep = "  ·  "
+        for n, (text, kind) in enumerate(b for b in bits if b[0]):
+            if n:
+                p.setPen(dim); p.drawText(QRect(x, y, end - x, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, sep)
+                x += fm.horizontalAdvance(sep)
+            if x >= end - 10:
+                break
+            shown = fm.elidedText(text, Qt.TextElideMode.ElideRight, end - x)
+            r = QRect(x, y, fm.horizontalAdvance(shown), 20)
+            hot = kind is not None and kind == self._hot_link
+            lf = QFont(self.font()); lf.setUnderline(hot); p.setFont(lf)
+            p.setPen(fg if hot else dim)
+            p.drawText(r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, shown)
+            p.setFont(self.font())
+            if kind:
+                self._links.append((r, kind))
+            x = r.right() + 1
         c = self._close_rect()
         p.setPen(fg if self._hot == -2 else dim); p.drawText(c, Qt.AlignmentFlag.AlignCenter, "✕")
         discs = len({t["disc_no"] or 1 for t in ts}) > 1
@@ -258,15 +280,24 @@ class AlbumExpansion(QWidget):
         if i != self._hot:
             self._hot = i; self.update()
 
+    def _link_at(self, pos):
+        return next((kind for r, kind in self._links if r.adjusted(-2, -2, 2, 2).contains(pos)), None)
+
     def mouseMoveEvent(self, e):
+        link = self._link_at(e.pos())
+        if link != self._hot_link:
+            self._hot_link = link; self.update()
+        self.setCursor(Qt.CursorShape.PointingHandCursor if link else Qt.CursorShape.ArrowCursor)
         self._set_hot(-2 if self._close_rect().contains(e.pos()) else self.hit(e.pos()))
 
     def leaveEvent(self, _e):
-        self._set_hot(-1)
+        self._hot_link = None; self._set_hot(-1); self.update()
 
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton and self._close_rect().contains(e.pos()):
             self.closed.emit()
+        elif e.button() == Qt.MouseButton.LeftButton and (link := self._link_at(e.pos())):
+            self.linkClicked.emit(link)
         e.accept()                                     # clicks in the band never reach the grid under it
 
     def mouseDoubleClickEvent(self, e):
@@ -286,6 +317,7 @@ class AlbumGrid(QListWidget):
     playRequested = pyqtSignal(list)
     playFrom = pyqtSignal(list, int)                 # the album's tracks and the one to start with (expanded album)
     contextRequested = pyqtSignal(list, object)      # tracks, global pos
+    navigate = pyqtSignal(str, object)               # kind ("album_artist", "genre"...), a track: go there
 
     def __init__(self, api_getter):
         super().__init__()
@@ -306,9 +338,11 @@ class AlbumGrid(QListWidget):
         self.setIconSize(QSize(ICON, ICON)); self.setSpacing(0)
         self.setWordWrap(True); self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.expand = True                            # a click opens the album under its row
+        self._hot_artist = -1; self.setMouseTracking(True)
         self._spacer = None; self._open_key = None
         self.panel = AlbumExpansion(self.viewport()); self.panel.hide()
         self.panel.closed.connect(self.clearSelection)
+        self.panel.linkClicked.connect(lambda kind: self.panel.tracks and self.navigate.emit(kind, self.panel.tracks[0]))
         self.panel.trackActivated.connect(lambda i: self.playFrom.emit(list(self.panel.tracks), i))
         self.panel.trackContext.connect(lambda i, gpos: self.contextRequested.emit([self.panel.tracks[i]], gpos))
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -465,6 +499,8 @@ class AlbumGrid(QListWidget):
             sb.setValue(top)                                  # reopened in place (resize): stay where the user was
         self.panel.notch_x = self.visualItemRect(it).center().x()
         self._place_panel(); self.panel.show(); self.panel.update()
+        if scroll:                                             # opened by a click, not re-laid out by a resize
+            anim.fade_in(self.panel, 180)
         # the cover at full size (the tile only has a small one)
         self.pool.start(_Job(self._gen, key, self.albums[key], self.api_getter(), self.sigs, self._current), 2 ** 30)
         self._timer.start()
@@ -480,7 +516,42 @@ class AlbumGrid(QListWidget):
     def scrollContentsBy(self, dx, dy):
         super().scrollContentsBy(dx, dy); self._place_panel()
 
+    def _artist_hit(self, pos):
+        """The tile whose artist line (flat tiles: under the album title) is at pos, else None."""
+        if not self.flat:
+            return None
+        it = self.itemAt(pos)
+        if it is None or it.data(KEY) is None:
+            return None
+        r = self.visualItemRect(it)
+        artist = (it.text() or "").partition("\n")[2]
+        x0 = r.x() + (r.width() - ICON) // 2; y0 = r.y() + 6 + ICON + 24
+        f = QFont(self.font()); w = min(ICON, QFontMetrics(f).horizontalAdvance(artist))
+        return it if artist and QRect(x0, y0, w, 18).contains(pos) else None
+
+    def mouseMoveEvent(self, e):
+        it = self._artist_hit(e.pos())
+        row = self.row(it) if it is not None else -1
+        if row != self._hot_artist:
+            old, self._hot_artist = self._hot_artist, row
+            for r in (old, row):
+                if r >= 0 and self.item(r) is not None:
+                    self.viewport().update(self.visualItemRect(self.item(r)))
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor if row >= 0 else Qt.CursorShape.ArrowCursor)
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        if self._hot_artist >= 0:
+            self._hot_artist = -1; self.viewport().update(); self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        super().leaveEvent(e)
+
     def mousePressEvent(self, e):
+        art = self._artist_hit(e.pos()) if e.button() == Qt.MouseButton.LeftButton else None
+        if art is not None:                               # the artist under a cover: show all their albums
+            tracks = self.album_tracks(art)
+            if tracks:
+                self.navigate.emit("album_artist", tracks[0])
+            return
         it = self.itemAt(e.pos())
         if (self.expand and e.button() == Qt.MouseButton.LeftButton and it is not None and it.isSelected()
                 and it.data(KEY) == self._open_key):
@@ -503,6 +574,13 @@ class AlbumGrid(QListWidget):
         pad = max(0, (avail - max(1, avail // cw) * cw) // 2)
         if pad != self.viewportMargins().left():
             self.setViewportMargins(pad, 0, 0, 0)
+
+    empty_text = None                                 # callable -> the line shown when there are no albums
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.count() == 0 and self.empty_text:
+            paint_empty(self, self.empty_text())
 
     def resizeEvent(self, e):
         self._center()

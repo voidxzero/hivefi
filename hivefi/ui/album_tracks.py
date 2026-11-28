@@ -25,6 +25,7 @@ class AlbumTracksView(QAbstractScrollArea):
     activated = pyqtSignal(int)                 # row double-clicked / Enter
     contextMenu = pyqtSignal(QPoint)            # global position of a right-click on a row
     ratingClicked = pyqtSignal(int, int)        # row, stars (0..5) clicked in the rating column
+    navigate = pyqtSignal(str, object)          # "album_artist", a track: the artist on an album line was clicked
 
     ART_FULL, ART_SMALL = 140, 84
     COMPACT_BELOW = 520                          # narrower than this (a side panel): small cover, no rating column
@@ -46,6 +47,9 @@ class AlbumTracksView(QAbstractScrollArea):
         self._current = [0]
         self._prio = 0
         self.pool = QThreadPool(self); self.pool.setMaxThreadCount(3)
+        self._artist_links: list = []                      # (rect, group) of the artist names painted on album lines
+        self._hot_artist = None
+        self.viewport().setMouseTracking(True)
         self.sigs = _Signals(); self.sigs.loaded.connect(self._on_loaded)
         self._art_timer = QTimer(self, singleShot=True, interval=60, timeout=self._request_visible)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -251,6 +255,7 @@ class AlbumTracksView(QAbstractScrollArea):
         side = self.ART + 2 * BORDER
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         ph = None
+        self._artist_links = []
         while g < len(self.groups) and self.tops[g] - off < h:
             s, e, k = self.groups[g]
             top = self.tops[g] - off
@@ -268,10 +273,14 @@ class AlbumTracksView(QAbstractScrollArea):
             aw = min(p.fontMetrics().horizontalAdvance(album) + 4, max(40, w - iw - 24))
             p.drawText(QRect(10, top, aw, self.HEAD - 4), Qt.AlignmentFlag.AlignVCenter,
                        p.fontMetrics().elidedText(album, Qt.TextElideMode.ElideRight, aw))
-            p.setFont(self.font()); p.setPen(dim)
+            hot = self._hot_artist == g                            # the album artist links to all their albums
+            af = QFont(self.font()); af.setUnderline(hot); p.setFont(af); p.setPen(text if hot else dim)
             rest = max(0, w - iw - 24 - aw - 12)
-            p.drawText(QRect(10 + aw + 12, top, rest, self.HEAD - 4), Qt.AlignmentFlag.AlignVCenter,
-                       fm.elidedText(aa, Qt.TextElideMode.ElideRight, rest))
+            shown = fm.elidedText(aa, Qt.TextElideMode.ElideRight, rest)
+            p.drawText(QRect(10 + aw + 12, top, rest, self.HEAD - 4), Qt.AlignmentFlag.AlignVCenter, shown)
+            if shown:
+                self._artist_links.append((QRect(10 + aw + 12, top, fm.horizontalAdvance(shown), self.HEAD - 4), g))
+            p.setFont(self.font())
             # cover
             art = self._art.get(k)
             if art is None:
@@ -349,8 +358,26 @@ class AlbumTracksView(QAbstractScrollArea):
             self._select_rows(row, row, SEL.ClearAndSelect); self.anchor = row
         self._set_current(row)
 
+    def _artist_at(self, pos):
+        return next((g for r, g in self._artist_links if r.contains(pos)), None)
+
+    def mouseMoveEvent(self, e):
+        g = self._artist_at(e.position().toPoint())
+        if g != self._hot_artist:
+            self._hot_artist = g; self.viewport().update()
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor if g is not None else Qt.CursorShape.ArrowCursor)
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        if self._hot_artist is not None:
+            self._hot_artist = None; self.viewport().update(); self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        super().leaveEvent(e)
+
     def mousePressEvent(self, e):
         self.setFocus()
+        g = self._artist_at(e.position().toPoint()) if e.button() == Qt.MouseButton.LeftButton else None
+        if g is not None and g < len(self.groups):
+            self.navigate.emit("album_artist", self.model.tracks[self.groups[g][0]]); return
         h = self.hit(e.position().toPoint())
         if h is None:
             if e.button() == Qt.MouseButton.LeftButton:

@@ -20,6 +20,9 @@ Arch: `packaging/arch/PKGBUILD` (`cd packaging/arch && makepkg -si`). Tests: `py
 - **Albums, Columns or Album and Tracks:** a cover grid with an A–Z strip (a clicked album opens under its row), a
   Genre → Artist → Album browser, and a track list grouped by album or as sortable, configurable columns.
 - **Tabs** (Ctrl+T) each keep their own source, search, selection, sort and scroll position, and are restored at start-up.
+- **Everything links:** click an artist under a cover, in an opened album, on an album line, in the player bar or on
+  the Now Playing page to see all their albums; an album's year and genre link too, and every track or album menu has
+  **Go to** (album, artist, genre, year, composer). Back / Forward with Alt+← / Alt+→ or the mouse's side buttons.
 - **Search syntax:** `artist:pink -live year:<1990 rating:>=4 samplerate:>=96000 bits:24`.
 - **Auto playlists** (rule-based), playlists with M3U8 / PLS / XSPF import and export, play history and statistics.
 - **Folder view** for local folders and the server's own folder tree.
@@ -35,6 +38,9 @@ Nothing is ever deleted from disk: "remove" always means removing from the libra
 A whole-window Now Playing page (the cover blurred into the background, previous covers fanned out, the queue and a
 spectrum), a Now Playing panel whose fields are all clickable links, Up Next with real shuffle order, synced lyrics
 (`.lrc`, embedded, OpenSubsonic or LRCLIB) and a mini player. Waveform seek bar, MPRIS2, tray icon, sleep timer, Auto-DJ.
+Right-click the launcher in the taskbar or app menu for Play / Pause, Next, Previous and Stop (`hivefi --play-pause`,
+`--next`, `--previous`, `--stop` pass the command to the running Hivefi); KDE Plasma also shows player controls when
+you hover over Hivefi's taskbar entry.
 
 ## Audio
 
@@ -56,9 +62,12 @@ used as a fallback (no DSP, gapless or crossfade).
 
 ![Full-screen visualizer effects](docs/screenshots/visualizers.jpg)
 
-20 effects, full screen (F8) or as a tab: MilkDrop-style feedback effects (need numpy) and classic ones like bars,
-scope, starfield and a wireframe vortex. The visualizer panel adds spectrum, radial, spectrogram and VU meters with
-selectable palettes. ← / → change effect, Space cycles automatically.
+31 effects, full screen (F8) or as a tab: MilkDrop-style feedback effects (need numpy, among them Flame Spectrum and
+Morph Shapes), classic ones like bars, scope, starfield, a wireframe vortex, Tidal Wave, Color Grid and Prism Bloom,
+and analyser looks: LCD Analyzer, LED Equalizer, Spectrum Terrain (a rolling 3D landscape), Analog VU needles,
+Lissajous and Orbital Rings. The visualizer panel adds spectrum, radial, spectrogram and VU meters with selectable
+palettes, and can show any of the full-screen effects too (right-click → Effects), so several visualizer panels can
+each run their own. ← / → change effect, Space cycles automatically.
 
 ## Skins and layout
 
@@ -70,6 +79,9 @@ selectable palettes. ← / → change effect, Space cycles automatically.
   the playing cover behind the window. Spindle skin files import as they are.
 - **Every panel and toolbar is dockable.** The layout is locked by default; Edit Mode (Ctrl+Shift+E) lets you drag,
   float, tab and close panels, and layouts can be saved by name (View → Layouts).
+- **View → Add Panel** opens as many extra Visualizer, Now Playing, Up Next, Lyrics and Track Info panels as you like,
+  each with its own settings (three visualizers with three effects side by side); View → Remove Panel takes one away.
+- Short fades when switching tabs and pages, jumping through links and opening albums (Preferences → General).
 - **Customizable player bar** (View → Customize Player Bar, or right-click it): top or bottom of the window, which
   controls show and in what order, album art and the playing song, flexible spaces, the status line on or off,
   button borders (as the skin draws them, shown or hidden) and its own button, active and background colours. Drag

@@ -73,6 +73,8 @@ class TabsMixin:
         finally:
             self._nav_lock = False
         self._nav_buttons(); self._update_tab_label()
+        if hasattr(self, "_fade_library"):
+            self._fade_library()
 
     # ------------------------------------------------------------------ labels
     def _source_label(self, src):
@@ -145,6 +147,8 @@ class TabsMixin:
             self.tabs[i] = None
         self._apply_view_state(state)
         self._update_tab_label()
+        if not state.get("page") and hasattr(self, "_fade_library"):
+            self._fade_library()
 
     def _new_tab(self, state=None):
         """Open a tab (All Music by default, or a copy of a view) and switch to it."""

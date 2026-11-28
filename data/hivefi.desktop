@@ -5,3 +5,21 @@ Comment=Music manager and player with Navidrome sync
 Exec=hivefi
 Icon=hivefi
 Categories=AudioVideo;Audio;Player;
+StartupWMClass=hivefi
+Actions=PlayPause;Next;Previous;Stop;
+
+[Desktop Action PlayPause]
+Name=Play / Pause
+Exec=hivefi --play-pause
+
+[Desktop Action Next]
+Name=Next Track
+Exec=hivefi --next
+
+[Desktop Action Previous]
+Name=Previous Track
+Exec=hivefi --previous
+
+[Desktop Action Stop]
+Name=Stop
+Exec=hivefi --stop

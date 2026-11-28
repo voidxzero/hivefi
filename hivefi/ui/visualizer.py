@@ -27,6 +27,17 @@ FLOOR_DB = -75.0
 F_LO, F_HI = 30.0, 18000.0
 
 
+def _fx_classes():
+    from .. import vizfx                                 # (vizfx imports this module: import it late)
+    return vizfx.effect_classes()
+
+
+def _fx_class(style):
+    if not isinstance(style, str) or not style.startswith("fx:"):
+        return None
+    return next((c for c in _fx_classes() if c.name == style[3:]), None)
+
+
 def band_edges(n_bars, n_bins, rate=44100):
     """[(first_bin, last_bin_exclusive)] per bar on a log frequency axis (every bar gets at least one bin)."""
     nyq = rate / 2
@@ -59,7 +70,10 @@ class VisualizerPanel(QWidget):
         super().__init__()
         self.scheme = scheme if scheme in SCHEMES else "skin"
         self.custom = list(custom) if custom and len(custom) == 3 else list(DEFAULT_CUSTOM)
-        self.style_name, self.n_bars, self.peaks_on = style if style in STYLES else "bars", bars, peaks
+        self.n_bars, self.peaks_on = bars, peaks
+        self.style_name = style if style in STYLES or _fx_class(style) else "bars"
+        self._fx = self._fx_audio = self._fx_fb = None       # a full-screen effect shown in the panel ("fx:<name>")
+        self._fx_t = time.monotonic()
         self.rate = 44100
         self.available = True
         self.note = ""
@@ -85,6 +99,8 @@ class VisualizerPanel(QWidget):
     # ---- data in
     def feed(self, mags, levels):
         self._last_data = time.monotonic()
+        if self._fx_audio is not None:
+            self._fx_audio.feed(mags, levels)
         if mags:
             self._target = to_bars(mags, 64 if self.style_name == "radial" else self.n_bars, self.rate)
             self._raw = mags
@@ -92,8 +108,32 @@ class VisualizerPanel(QWidget):
             self._levels = levels
 
     def set_style(self, name):
-        if name in STYLES:
-            self.style_name = name; self._spectro = None; self._reset_bars(); self.update()
+        if name in STYLES or _fx_class(name):
+            self.style_name = name; self._spectro = None; self._reset_bars()
+            self._fx = self._fx_audio = self._fx_fb = None
+            self.update()
+
+    def _fx_paint(self, p, w, h):
+        """One of the full-screen effects, at panel size: classic ones are drawn directly, feedback ones into a
+        small buffer (at most 320 px wide) that is scaled up."""
+        from .. import vizfx
+        if self._fx is None:
+            cls = _fx_class(self.style_name)
+            if cls is None:
+                return
+            self._fx, self._fx_audio, self._fx_fb = cls(), vizfx.Audio(), None
+        e, a = self._fx, self._fx_audio
+        now = time.monotonic(); a.update(now - self._fx_t); self._fx_t = now
+        p.fillRect(0, 0, w, h, QColor(0, 0, 0))
+        if e.family == "milkdrop":
+            fw = max(16, min(320, w // 2)); fh = max(9, int(fw * h / max(1, w)))
+            if self._fx_fb is None or (self._fx_fb.w, self._fx_fb.h) != (fw, fh):
+                self._fx_fb = vizfx.Feedback(fw, fh)
+            e.paint_into(self._fx_fb, a)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            p.drawImage(self.rect(), self._fx_fb.image)
+        else:
+            e.paint(p, w, h, a)
 
     def set_bars(self, n):
         self.n_bars = n; self._reset_bars(); self.update()
@@ -237,7 +277,10 @@ class VisualizerPanel(QWidget):
                                      self.note or "Visualizer needs the GStreamer engine.")
             p.end(); return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        getattr(self, "_paint_" + self.style_name)(p, self.width(), self.height(), accent, fg)
+        if self.style_name.startswith("fx:"):
+            self._fx_paint(p, self.width(), self.height())
+        else:
+            getattr(self, "_paint_" + self.style_name)(p, self.width(), self.height(), accent, fg)
         p.end()
 
     def _paint_bars(self, p, w, h, accent, fg, mirror=False):
@@ -399,6 +442,11 @@ class VisualizerPanel(QWidget):
         m.addSeparator()
         for key, label in STYLES.items():
             a = m.addAction(label); a.setCheckable(True); a.setChecked(key == self.style_name)
+            a.triggered.connect(lambda _c, k=key: self.styleChanged.emit(k))
+        em = m.addMenu("Effects")                        # the full-screen effects, in this panel
+        for cls in _fx_classes():
+            key = "fx:" + cls.name
+            a = em.addAction(cls.name); a.setCheckable(True); a.setChecked(key == self.style_name)
             a.triggered.connect(lambda _c, k=key: self.styleChanged.emit(k))
         m.addSeparator()
         self.colors_menu(m)

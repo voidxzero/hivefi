@@ -15,7 +15,7 @@ import random
 import time
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPen, QPolygonF, QRadialGradient
+from PyQt6.QtGui import QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPen, QPolygonF, QRadialGradient
 
 try:
     import numpy as np
@@ -297,7 +297,249 @@ class WireVortex(Effect):
                     p.drawLine(prev[k], row[k])
 
 
-CLASSIC = [Bars, Scope, Ambience, Battery, Particles, Spikes, Starfield, WireVortex]
+class TidalWave(Effect):
+    """A filled wave of the spectrum, mirrored round the middle line, with a bright crest."""
+    name = "Tidal Wave"
+    soft = True
+
+    def paint(self, p, w, h, a):
+        if w < 2 or h < 2:
+            return
+        n, mid = Audio.N, h / 2
+        top = [QPointF(i / (n - 1) * w, mid - (0.03 + (a.bars[i] ** 1.5) * 0.9) * h * 0.45) for i in range(n)]
+        bottom = [QPointF(pt.x(), 2 * mid - pt.y()) for pt in reversed(top)]
+        hue = a.t * 0.03
+        g = QLinearGradient(0, mid - h * 0.45, 0, mid + h * 0.45)
+        g.setColorAt(0.0, hsv(hue, 0.9, 0.9, 200)); g.setColorAt(0.5, hsv(hue + 0.08, 0.35, 1.0, 245))
+        g.setColorAt(1.0, hsv(hue, 0.9, 0.9, 200))                  # bright in the middle, deeper at the crests
+        p.setPen(Qt.PenStyle.NoPen); p.setBrush(QBrush(g)); p.drawPolygon(QPolygonF(top + bottom))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(hsv(hue + 0.5, 0.3, 1.0, 255), max(1.5, h / 260))); p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPolyline(QPolygonF(top)); p.drawPolyline(QPolygonF(bottom))
+
+
+class ColorGrid(Effect):
+    """A wall of squares, one column per band: each lights up from the bottom with its band's level."""
+    name = "Color Grid"
+
+    def paint(self, p, w, h, a):
+        cols, rows = 24, 14
+        if w < cols or h < rows:
+            return
+        cw, ch = w / cols, h / rows
+        p.setPen(Qt.PenStyle.NoPen)
+        for c in range(cols):
+            v = a.bars[c * Audio.N // cols]
+            lit = v * rows
+            for r in range(rows):
+                f = min(1.0, max(0.0, lit - r))
+                if f <= 0.02:
+                    continue
+                p.setBrush(hsv(c / cols * 0.8 + a.t * 0.04, 0.85, 0.35 + 0.65 * f, int(60 + 195 * f)))
+                p.drawRect(QRectF(c * cw + 2, h - (r + 1) * ch + 2, cw - 4, ch - 4))
+
+
+class PrismBloom(Effect):
+    """Rotating translucent polygons around the centre, each turning at its own speed and swelling with its band."""
+    name = "Prism Bloom"
+    soft = True
+
+    def paint(self, p, w, h, a):
+        if w < 2 or h < 2:
+            return
+        cx, cy, R = w / 2, h / 2, min(w, h) * 0.45
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        for k in range(7):
+            sides = 3 + k % 4
+            v = a.bars[(k * 9) % Audio.N]
+            r = R * (0.25 + 0.1 * k) * (0.7 + 0.6 * v + 0.2 * a.bass)
+            rot = a.t * (0.2 + 0.11 * k) * (1 if k % 2 else -1)
+            pts = [QPointF(cx + math.cos(rot + i / sides * 6.2832) * r, cy + math.sin(rot + i / sides * 6.2832) * r)
+                   for i in range(sides)]
+            p.setPen(QPen(hsv(k / 7 + a.t * 0.05, 0.8, 1.0, 200), 2))
+            p.setBrush(hsv(k / 7 + a.t * 0.05, 0.9, 0.8, int(25 + 60 * v)))
+            p.drawPolygon(QPolygonF(pts))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+
+class LcdAnalyzer(Effect):
+    """A precise spectrum: thin lines on a dB grid with peaks that hang and fall, in a green LCD look."""
+    name = "LCD Analyzer"
+
+    def __init__(self):
+        self.peaks = [0.0] * Audio.N
+        self.hold = [0.0] * Audio.N
+
+    def paint(self, p, w, h, a):
+        if w < 10 or h < 10:
+            return
+        p.fillRect(QRectF(0, 0, w, h), QColor(8, 18, 10))
+        grid = QColor(40, 90, 50, 120)
+        p.setPen(QPen(grid, 1))
+        for k in range(1, 6):                                   # dB lines
+            y = h * k / 6; p.drawLine(QPointF(0, y), QPointF(w, y))
+        n = Audio.N; bw = w / n
+        fg = QColor(120, 255, 140)
+        for i, v in enumerate(a.bars):
+            if v >= self.peaks[i]:
+                self.peaks[i], self.hold[i] = v, 0.5
+            else:
+                self.hold[i] -= a.dt
+                if self.hold[i] <= 0:
+                    self.peaks[i] = max(0.0, self.peaks[i] - a.dt * 0.6)
+            x = i * bw + bw / 2
+            p.setPen(QPen(fg, max(1.0, bw * 0.45)))
+            p.drawLine(QPointF(x, h), QPointF(x, h - v * h * 0.92))
+            p.setPen(QPen(QColor(230, 255, 230), 2))
+            y = h - self.peaks[i] * h * 0.92
+            p.drawLine(QPointF(x - bw * 0.4, y), QPointF(x + bw * 0.4, y))
+
+
+class LedEqualizer(Effect):
+    """A hardware-style LED equalizer: segmented columns, green to amber to red, with a lit peak segment."""
+    name = "LED Equalizer"
+
+    def __init__(self):
+        self.peaks = [0.0] * 32
+
+    def paint(self, p, w, h, a):
+        cols, segs = 32, 20
+        if w < cols * 2 or h < segs * 2:
+            return
+        cw, sh = w / cols, h / segs
+        p.setPen(Qt.PenStyle.NoPen)
+        for c in range(cols):
+            v = max(a.bars[c * 2], a.bars[c * 2 + 1])
+            lit = int(v * segs + 0.5)
+            self.peaks[c] = max(lit, self.peaks[c] - a.dt * 10)
+            pk = int(self.peaks[c])
+            for s in range(segs):
+                f = s / segs
+                col = QColor(40, 230, 60) if f < 0.6 else QColor(240, 200, 30) if f < 0.85 else QColor(240, 50, 40)
+                if s >= lit and s != pk - 1:
+                    col = QColor(col.red() // 7, col.green() // 7, col.blue() // 7)
+                p.setBrush(col)
+                p.drawRect(QRectF(c * cw + 1.5, h - (s + 1) * sh + 1.5, cw - 3, sh - 3))
+
+
+class SpectrumTerrain(Effect):
+    """The last few seconds of spectra as a landscape rolling towards you, drawn back to front."""
+    name = "Spectrum Terrain"
+    soft = True
+
+    def __init__(self):
+        self.rows: list[list[float]] = []
+        self._acc = 0.0
+
+    def paint(self, p, w, h, a):
+        self._acc += a.dt
+        if self._acc >= 0.05 or not self.rows:
+            self._acc = 0.0
+            self.rows.insert(0, [a.bars[i] for i in range(0, Audio.N, 2)])
+            del self.rows[36:]
+        if w < 4 or h < 4:
+            return
+        n = len(self.rows[0]); depth = 36
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for d in range(len(self.rows) - 1, -1, -1):
+            z = 1.0 + d * 0.09                                  # further rows are smaller and higher up
+            y0 = h * 0.3 + h * 0.66 / z
+            span = w * 1.5 / z
+            pts = [QPointF(w / 2 - span / 2 + i / (n - 1) * span, y0 - (self.rows[d][i] ** 1.3) * h * 0.3 / z)
+                   for i in range(n)]
+            poly = QPolygonF(pts + [QPointF(pts[-1].x(), y0), QPointF(pts[0].x(), y0)])
+            fade = 1 - d / depth
+            p.setPen(QPen(hsv(0.55 + 0.3 * d / depth + a.t * 0.02, 0.8, 1.0, int(255 * fade)), 1.4))
+            p.setBrush(QColor(0, 0, 0, 230))                    # hides the rows behind, like hills
+            p.drawPolygon(poly)
+
+
+class AnalogVU(Effect):
+    """Two moving-coil VU meters with needles that swing and settle like the real thing."""
+    name = "Analog VU"
+
+    def __init__(self):
+        self.pos = [0.0, 0.0]
+        self.vel = [0.0, 0.0]
+
+    def paint(self, p, w, h, a):
+        if w < 40 or h < 40:
+            return
+        targets = (min(1.0, a.level * 1.1 + a.bass * 0.2), min(1.0, a.level * 1.1 + a.treb * 0.3))
+        for i in range(2):                                      # a damped spring: overshoot, then settle
+            acc = (targets[i] - self.pos[i]) * 90 - self.vel[i] * 12
+            self.vel[i] += acc * a.dt; self.pos[i] = max(0.0, min(1.05, self.pos[i] + self.vel[i] * a.dt))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        mw = w / 2
+        for i in range(2):
+            box = QRectF(i * mw + mw * 0.06, h * 0.15, mw * 0.88, h * 0.7)
+            g = QLinearGradient(box.topLeft(), box.bottomLeft())
+            g.setColorAt(0, QColor(250, 236, 196)); g.setColorAt(1, QColor(214, 190, 140))
+            p.setPen(QPen(QColor(40, 30, 20), 3)); p.setBrush(QBrush(g)); p.drawRoundedRect(box, 10, 10)
+            cx, cy = box.center().x(), box.bottom() - box.height() * 0.1
+            R = min(box.width() * 0.45, box.height() * 0.8)
+            for k in range(11):                                 # scale: black, the last third red
+                ang = math.pi * (0.8 - 0.6 * k / 10)
+                col = QColor(40, 30, 20) if k < 7 else QColor(200, 30, 20)
+                p.setPen(QPen(col, 2 if k % 5 == 0 else 1))
+                p.drawLine(QPointF(cx + math.cos(ang) * R * 0.85, cy - math.sin(ang) * R * 0.85),
+                           QPointF(cx + math.cos(ang) * R, cy - math.sin(ang) * R))
+            ang = math.pi * (0.8 - 0.6 * self.pos[i])
+            p.setPen(QPen(QColor(20, 20, 20), 2.5))
+            p.drawLine(QPointF(cx, cy), QPointF(cx + math.cos(ang) * R * 1.02, cy - math.sin(ang) * R * 1.02))
+            p.setBrush(QColor(30, 30, 30)); p.setPen(Qt.PenStyle.NoPen); p.drawEllipse(QPointF(cx, cy), 6, 6)
+            f = QFont(); f.setPixelSize(max(10, int(h * 0.05))); f.setBold(True); p.setFont(f)
+            p.setPen(QColor(60, 45, 30))
+            p.drawText(QRectF(box.x(), cy - R * 0.42, box.width(), R * 0.2),
+                       Qt.AlignmentFlag.AlignCenter, "VU")
+            p.drawText(QRectF(box.x() + 12, box.bottom() - h * 0.09, 40, h * 0.07),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "L" if i == 0 else "R")
+
+
+class Lissajous(Effect):
+    """An X/Y scope figure: two traces of the sound against each other, so steady tones draw knots and loops."""
+    name = "Lissajous"
+    soft = True
+
+    def paint(self, p, w, h, a):
+        if w < 4 or h < 4:
+            return
+        raw = a.wave(220)
+        xs = [sum(raw[(k + j) % 220] for j in range(-3, 4)) / 7 for k in range(220)]   # smoothed: loops, not scribble
+        ys = xs[55:] + xs[:55]                                 # the same trace a quarter later stands in for the other channel
+        cx, cy, R = w / 2, h / 2, min(w, h) * 0.42
+        pts = QPolygonF([QPointF(cx + (x * 0.7 + y * 0.3) * R, cy + (y * 0.7 - x * 0.3) * R) for x, y in zip(xs, ys)])
+        for width, alpha in ((9, 40), (2, 255)):
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, width < 4)
+            p.setPen(QPen(hsv(0.33 + a.t * 0.02, 0.7, 1.0, alpha), width)); p.drawPolyline(pts)
+
+
+class OrbitalRings(Effect):
+    """Rings of dots circling the centre, one ring per band group, pushed outward by its energy."""
+    name = "Orbital Rings"
+
+    def paint(self, p, w, h, a):
+        if w < 4 or h < 4:
+            return
+        cx, cy, R = w / 2, h / 2, min(w, h) * 0.46
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        for ring in range(8):
+            band = sum(a.bars[ring * 8: ring * 8 + 8]) / 8
+            r = R * (0.18 + 0.1 * ring) * (1 + 0.35 * band)
+            dots = 10 + ring * 4
+            spin = a.t * (0.6 - ring * 0.06) * (1 if ring % 2 else -1)
+            col = hsv(ring / 8 + a.t * 0.03, 0.8, 1.0, int(120 + 135 * min(1, band * 2)))
+            p.setBrush(col)
+            size = 1.5 + 4 * band
+            for k in range(dots):
+                ang = spin + k / dots * 6.2832
+                p.drawEllipse(QPointF(cx + math.cos(ang) * r, cy + math.sin(ang) * r), size, size)
+
+
+CLASSIC = [Bars, Scope, Ambience, Battery, Particles, Spikes, Starfield, WireVortex, TidalWave, ColorGrid,
+           PrismBloom, LcdAnalyzer, LedEqualizer, SpectrumTerrain, AnalogVU, Lissajous, OrbitalRings]
 
 
 # ======================================================================================= feedback ("MilkDrop-style")
@@ -633,8 +875,49 @@ class CrimsonRift(MilkEffect):
         p.setPen(Qt.PenStyle.NoPen); p.setBrush(QBrush(g)); p.drawEllipse(QPointF(cx, cy), min(w, h) * 0.16, min(w, h) * 0.16)
 
 
+class FlameSpectrum(MilkEffect):
+    """Spectrum bars at the bottom whose light rises and flickers away like flames."""
+    name = "Flame Spectrum"
+
+    def motion(self, t, a):
+        return dict(zoom=1.0, dy=0.035 + 0.02 * a.level, ripple=0.006 + 0.01 * a.treb, freq=14, decay=0.9,
+                    hue=(0.0, -0.03, -0.08))
+
+    def shapes(self, p, w, h, t, a):
+        n = Audio.N; bw = w / n
+        p.setPen(Qt.PenStyle.NoPen)
+        for i in range(n):
+            v = a.bars[i]
+            if v < 0.03:
+                continue
+            bh = v * h * 0.35
+            p.setBrush(QColor(255, int(150 + 100 * v), int(40 * v), 255))
+            p.drawRect(QRectF(i * bw, h - bh, bw - 1, bh))
+
+
+class MorphShapes(MilkEffect):
+    """Outlines that bend between circle, star and flower with the music, leaving melting trails."""
+    name = "Morph Shapes"
+
+    def motion(self, t, a):
+        return dict(zoom=1.02 + 0.03 * a.bass, rot=0.01 * math.sin(t * 0.3), decay=0.92, ripple=0.01, freq=5,
+                    hue=(0.015, 0.0, 0.0))
+
+    def shapes(self, p, w, h, t, a):
+        cx, cy, R = w / 2, h / 2, min(w, h) * 0.3
+        petals = 3 + int(t / 6) % 5
+        morph = 0.5 + 0.5 * math.sin(t * 0.7)
+        pts = []
+        for k in range(120):
+            ang = k / 120 * 6.2832
+            r = R * (1 + morph * 0.45 * math.sin(petals * ang + t) + 0.4 * a.bars[k % Audio.N])
+            pts.append(QPointF(cx + math.cos(ang + t * 0.2) * r, cy + math.sin(ang + t * 0.2) * r))
+        p.setPen(QPen(hsv(t * 0.05, 0.85, 1.0, 230), 2 + 3 * a.level)); p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPolygon(QPolygonF(pts))
+
+
 MILK = [TunnelVision, SpiralGalaxy, LiquidGold, NeonRain, KaleidoPulse, DeepSea, Fireworks, EchoChamber,
-        NeonFlow, PlasmaTunnel, VioletRibbons, CrimsonRift]
+        NeonFlow, PlasmaTunnel, VioletRibbons, CrimsonRift, FlameSpectrum, MorphShapes]
 QUALITY = {"low": 320, "medium": 480, "high": 720}
 
 
