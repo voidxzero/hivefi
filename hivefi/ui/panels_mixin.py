@@ -24,6 +24,14 @@ def _unb64(s: str) -> QByteArray:
     return QByteArray.fromBase64(s.encode())
 
 
+def heart_style(on):
+    """The heart in the player bar: a big glyph in a button with almost no padding (the button's own border and
+    padding used to leave a tiny heart)."""
+    return ("QToolButton#btn_heart { font-size: 22px; padding: 0px 3px; margin: 0px; border: 0; background: transparent;"
+            + (" color: #e0202a;" if on else "") + " }"
+            "QToolButton#btn_heart:hover { background: palette(midlight); border-radius: 4px; }")
+
+
 class PanelsMixin:
     # ------------------------------------------------------------------ toolbars
     def _make_toolbar(self, title, name, area=Qt.ToolBarArea.TopToolBarArea):
@@ -89,6 +97,7 @@ class PanelsMixin:
         self.lbl_sep = QLabel("/")
         self.btn_heart = QToolButton(); self.btn_heart.setObjectName("btn_heart"); self.btn_heart.setText("♡")
         self.btn_heart.setToolTip("Love / star the playing track"); self.btn_heart.setAutoRaise(True)
+        self.btn_heart.setStyleSheet(heart_style(False))
         self.btn_heart.clicked.connect(self._heart_clicked)
         self._build_player_bar()
         self._wave_token = 0

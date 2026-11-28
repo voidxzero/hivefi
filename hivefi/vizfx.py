@@ -538,8 +538,250 @@ class OrbitalRings(Effect):
                 p.drawEllipse(QPointF(cx + math.cos(ang) * r, cy + math.sin(ang) * r), size, size)
 
 
+class VectorRail(Effect):
+    """A wireframe rail shooter in time with the music: the camera flies along a neon grid through gates that come
+    on the beat, wireframe targets drift in, a reticle locks onto them and they burst into shards on the next beats.
+    The ship is a plain wireframe arrow."""
+    name = "Vector Rail"
+
+    def __init__(self):
+        self.z = 0.0                                       # distance flown: moves the grid and the gates
+        self.gates: list[list[float]] = []                 # [z, hue, spin]
+        self.targets: list[dict] = []                      # x y z (world), rot, spin, locked
+        self.shards: list[list[float]] = []                # x y vx vy life hue (screen)
+        self.flash = 0.0
+        self._rng = random.Random(11)
+
+    # world -> screen: camera at the origin looking down +z, the horizon a little above the middle
+    def _proj(self, x, y, z, w, h):
+        z = max(0.05, z)
+        f = min(w, h) * 0.9
+        return QPointF(w / 2 + x / z * f, h * 0.42 + y / z * f), f / z
+
+    def paint(self, p, w, h, a):
+        if w < 8 or h < 8:
+            return
+        rng = self._rng
+        speed = 1.2 + 5.0 * a.level + (3.0 if a.beat else 0.0)
+        self.z += speed * a.dt
+        self.flash = max(0.0, self.flash - a.dt * 2.5) + (0.6 if a.beat else 0.0)
+        hue = (0.52 + 0.1 * math.sin(a.t * 0.1)) % 1.0     # cyan, drifting toward blue and teal
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # a haze above the horizon and a bright horizon line
+        hy = self._proj(0, 1.6, 40, w, h)[0].y()
+        g = QLinearGradient(0, hy - h * 0.25, 0, hy)
+        g.setColorAt(0, QColor(0, 0, 0, 0)); g.setColorAt(1, hsv(hue + 0.35, 0.8, 0.6, int(60 + 80 * a.bass)))
+        p.fillRect(QRectF(0, hy - h * 0.25, w, h * 0.25), QBrush(g))
+        p.setPen(QPen(hsv(hue + 0.35, 0.5, 1.0, 230), 2)); p.drawLine(QPointF(0, hy), QPointF(w, hy))
+        # the floor: lines toward the horizon and cross lines rushing at the camera
+        grid = hsv(hue, 0.8, 0.55 + 0.45 * min(1.0, self.flash + a.bass), 150)
+        p.setPen(QPen(grid, 1))
+        for gx in range(-8, 9):
+            p.drawLine(self._proj(gx * 1.5, 1.6, 0.4, w, h)[0], self._proj(gx * 1.5, 1.6, 40, w, h)[0])
+        off = self.z % 2.0
+        for k in range(20):
+            zz = 0.4 + k * 2.0 - off
+            if zz > 0.3:
+                fade = max(0.0, 1 - zz / 40)
+                p.setPen(QPen(hsv(hue, 0.8, 1.0, int(40 + 180 * fade)), 1))
+                p.drawLine(self._proj(-12, 1.6, zz, w, h)[0], self._proj(12, 1.6, zz, w, h)[0])
+        # gates: square frames spawned on the beat, rushing past and spinning a little
+        if a.beat or not self.gates:
+            self.gates.append([30.0, hue + rng.uniform(-0.15, 0.25), rng.uniform(-0.6, 0.6)])
+        keep = []
+        for g in self.gates:
+            g[0] -= speed * a.dt * 1.6
+            if g[0] > 0.3:
+                keep.append(g)
+                zz, ang = g[0], g[2] * (30 - g[0]) * 0.05
+                pts = []
+                for cx, cy in ((-2.2, -1.6), (2.2, -1.6), (2.2, 1.6), (-2.2, 1.6)):
+                    x = cx * math.cos(ang) - cy * math.sin(ang); y = cx * math.sin(ang) + cy * math.cos(ang)
+                    pts.append(self._proj(x, y, zz, w, h)[0])
+                fade = max(0.0, min(1.0, (30 - zz) / 6)) * max(0.0, min(1.0, zz / 2))
+                p.setPen(QPen(hsv(g[1], 0.7, 1.0, int(230 * fade)), 1.5 + 2.5 * (1 - zz / 30)))
+                p.setBrush(Qt.BrushStyle.NoBrush); p.drawPolygon(QPolygonF(pts))
+        self.gates = keep[-10:]
+        # targets: spinning wireframe octahedra drifting in
+        if len(self.targets) < 7 and (a.beat or rng.random() < a.dt * (0.8 + 3 * a.mid)):
+            self.targets.append({"x": rng.uniform(-3, 3), "y": rng.uniform(-1.8, 0.8), "z": rng.uniform(14, 22),
+                                 "rot": rng.uniform(0, 6.28), "spin": rng.uniform(1, 3), "locked": False,
+                                 "hue": (hue + rng.choice((0.0, 0.33, 0.45))) % 1.0})
+        ship = QPointF(w / 2 + math.sin(a.t * 0.8) * w * 0.06, h * 0.78 + math.sin(a.t * 1.3) * h * 0.015)
+        if a.beat:                                          # lock on to the nearest free target...
+            free = sorted((t for t in self.targets if not t["locked"]), key=lambda t: t["z"])
+            if free:
+                free[0]["locked"] = True
+            locked = [t for t in self.targets if t["locked"]]
+            if len(locked) >= 3 or (locked and a.bass > 0.55):   # ...and fire on a heavy beat or a full lock
+                for t in locked:
+                    c, scale = self._proj(t["x"], t["y"], t["z"], w, h)
+                    for _ in range(14):
+                        ang = rng.uniform(0, 6.283); sp = rng.uniform(60, 260)
+                        self.shards.append([c.x(), c.y(), math.cos(ang) * sp, math.sin(ang) * sp, 1.0, t["hue"]])
+                    self.targets.remove(t)
+                self.flash = 1.0
+        alive = []
+        for t in self.targets:
+            t["z"] -= speed * a.dt * 0.7; t["rot"] += t["spin"] * a.dt
+            if t["z"] < 1.5:
+                continue
+            alive.append(t)
+            c, scale = self._proj(t["x"], t["y"], t["z"], w, h)
+            r = scale * (0.45 + 0.25 * a.bars[int(t["hue"] * 60) % Audio.N])
+            co, si = math.cos(t["rot"]), math.sin(t["rot"])
+            pts3 = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+            pts = [QPointF(c.x() + (x * co - z * si) * r, c.y() + (y + (x * si + z * co) * 0.3) * r) for x, y, z in pts3]
+            p.setPen(QPen(hsv(t["hue"], 0.6, 1.0, 230), 1.5))
+            for i, j in ((0, 2), (0, 3), (0, 4), (0, 5), (1, 2), (1, 3), (1, 4), (1, 5), (2, 4), (4, 3), (3, 5), (5, 2)):
+                p.drawLine(pts[i], pts[j])
+            if t["locked"]:                                 # the reticle and the lock line from the ship
+                p.setPen(QPen(QColor(255, 80, 120, 230), 1.5, Qt.PenStyle.DashLine)); p.drawLine(ship, c)
+                q = r * 1.6; p.setPen(QPen(QColor(255, 90, 130), 2)); p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRect(QRectF(c.x() - q, c.y() - q, 2 * q, 2 * q))
+        self.targets = alive
+        # shards
+        nxt = []
+        for s_ in self.shards:
+            s_[0] += s_[2] * a.dt; s_[1] += s_[3] * a.dt; s_[4] -= a.dt * 1.4
+            if s_[4] > 0:
+                nxt.append(s_)
+                p.setPen(QPen(hsv(s_[5], 0.5, 1.0, int(255 * s_[4])), 2))
+                p.drawLine(QPointF(s_[0], s_[1]), QPointF(s_[0] - s_[2] * 0.04, s_[1] - s_[3] * 0.04))
+        self.shards = nxt[-400:]
+        # the ship: a wireframe arrow with a pulsing core
+        sz = min(w, h) * 0.05
+        hull = [QPointF(ship.x(), ship.y() - sz), QPointF(ship.x() + sz * 0.9, ship.y() + sz * 0.6),
+                QPointF(ship.x(), ship.y() + sz * 0.25), QPointF(ship.x() - sz * 0.9, ship.y() + sz * 0.6)]
+        p.setPen(QPen(QColor(255, 255, 255, 240), 2)); p.setBrush(QColor(255, 255, 255, 25))
+        p.drawPolygon(QPolygonF(hull))
+        p.setPen(Qt.PenStyle.NoPen); p.setBrush(hsv(hue + 0.5, 0.7, 1.0, 220))
+        p.drawEllipse(QPointF(ship.x(), ship.y() + sz * 0.05), sz * (0.12 + 0.2 * a.bass), sz * (0.12 + 0.2 * a.bass))
+        if self.flash > 0.05:                               # a beat flashes the whole view
+            p.fillRect(QRectF(0, 0, w, h), hsv(hue, 0.4, 1.0, int(40 * min(1.0, self.flash))))
+
+
+class BeatHighway(Effect):
+    """A three-lane road built from the music: the energy of the last seconds rolls toward you as hills, the road
+    turns from cool blue to hot orange as the song gets louder, coloured blocks come down the lanes on the beat and
+    a little hover craft slides across to collect them."""
+    name = "Beat Highway"
+    SLICES, DEPTH = 48, 24.0                               # road segments, how far the road reaches (world units)
+    CRAFT_Z = 3.2                                          # how far ahead of the camera the craft rides
+
+    def __init__(self):
+        self.energy = [0.0] * self.SLICES                  # one sample per segment, nearest first
+        self._acc = 0.0
+        self.blocks: list[list[float]] = []                # [z, lane, hue]
+        self.pops: list[list[float]] = []                  # x y vx vy life hue
+        self.lane = 1.0                                    # the craft's lane (0..2, eased)
+        self.glow = 0.0
+        self._rng = random.Random(5)
+
+    def _road(self, z, a):
+        """Centre line of the road at distance z: (x, height)."""
+        k = min(self.SLICES - 1, max(0, int(z / self.DEPTH * self.SLICES)))
+        return math.sin(a.t * 0.35 + z * 0.12) * 1.6 * (z / self.DEPTH), self.energy[k] * 2.2
+
+    def _proj(self, x, y, z, w, h, cam_y):
+        z = max(0.3, z)
+        f = min(w, h) * 0.8
+        return QPointF(w / 2 + x / z * f, h * 0.38 + (cam_y - y) / z * f)
+
+    def paint(self, p, w, h, a):
+        rng = self._rng
+        step = self.DEPTH / self.SLICES
+        speed = 7.0 + 10.0 * a.level
+        self._acc += speed * a.dt
+        while self._acc >= step:                           # the road scrolls: a new sample enters far away
+            self._acc -= step
+            self.energy.pop(0); self.energy.append(min(1.0, a.level * 0.7 + a.bass * 0.5))
+        if w < 8 or h < 8:
+            return
+        heat = sum(self.energy[:12]) / 12                  # how intense the road right ahead is
+        hue = 0.62 + 0.38 * min(1.0, heat * 1.3)            # blue when calm, through purple to red when loud
+        sky = QLinearGradient(0, 0, 0, h)
+        sky.setColorAt(0, hsv(hue + 0.08, 0.7, 0.18)); sky.setColorAt(0.5, hsv(hue, 0.8, 0.08)); sky.setColorAt(1, QColor(0, 0, 0))
+        p.fillRect(QRectF(0, 0, w, h), QBrush(sky))
+        cam_y = self.energy[0] * 2.2 + 1.3                 # the camera rides just above the road under it
+        # the skyline: the spectrum as a city of bars on the horizon
+        p.setPen(Qt.PenStyle.NoPen)
+        hz = h * 0.38
+        for i in range(0, Audio.N, 2):
+            bh = a.bars[i] * h * 0.16
+            p.setBrush(hsv(hue - 0.1 + i / Audio.N * 0.25, 0.8, 0.7, 150))
+            p.drawRect(QRectF(i / Audio.N * w, hz - bh, w / Audio.N * 2 - 2, bh))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        lanes_w = 3.0
+        # the road, far to near
+        for k in range(self.SLICES - 1, 0, -1):
+            z0 = k * step - self._acc; z1 = (k - 1) * step - self._acc
+            if z1 < 0.3:
+                continue
+            (x0, y0), (x1, y1) = self._road(z0, a), self._road(z1, a)
+            hw = lanes_w / 2
+            quad = [self._proj(x0 - hw, y0, z0, w, h, cam_y), self._proj(x0 + hw, y0, z0, w, h, cam_y),
+                    self._proj(x1 + hw, y1, z1, w, h, cam_y), self._proj(x1 - hw, y1, z1, w, h, cam_y)]
+            fade = 1 - k / self.SLICES
+            seg_hue = hue + 0.08 * self.energy[k]
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(hsv(seg_hue, 0.9, 0.07 + 0.16 * fade + (0.12 if k % 4 == 0 else 0), 255))
+            p.drawPolygon(QPolygonF(quad))
+            p.setPen(QPen(hsv(seg_hue, 0.5, 1.0, int(80 + 175 * fade)), 1 + 2 * fade))     # glowing edges
+            p.drawLine(quad[0], quad[3]); p.drawLine(quad[1], quad[2])
+            p.setPen(QPen(hsv(seg_hue, 0.4, 1.0, int(40 + 90 * fade)), 1))                 # lane lines
+            for d in (-0.5, 0.5):
+                p.drawLine(self._proj(x0 + d, y0, z0, w, h, cam_y), self._proj(x1 + d, y1, z1, w, h, cam_y))
+        # blocks: one comes down a lane on each beat, coloured by what made the beat
+        if a.beat and len(self.blocks) < 24:
+            band = max(range(3), key=lambda b: (a.bass, a.mid, a.treb)[b])
+            self.blocks.append([self.DEPTH, float(rng.randrange(3)), (0.0, 0.15, 0.5)[band]])
+        target = next((b[1] for b in sorted(self.blocks, key=lambda b: b[0]) if b[0] > self.CRAFT_Z - 0.1), self.lane)
+        self.lane += (target - self.lane) * min(1.0, a.dt * 6)
+        keep = []
+        for b in self.blocks:
+            b[0] -= speed * a.dt
+            if b[0] < 0.4:
+                continue
+            x, y = self._road(b[0], a); x += (b[1] - 1)
+            if b[0] < self.CRAFT_Z and abs(b[1] - self.lane) < 0.45:     # collected
+                c = self._proj(x, y + 0.2, b[0], w, h, cam_y)
+                for _ in range(16):
+                    ang = rng.uniform(0, 6.283); sp = rng.uniform(80, 300)
+                    self.pops.append([c.x(), c.y(), math.cos(ang) * sp, math.sin(ang) * sp - 120, 1.0, b[2]])
+                self.glow = 1.0
+                continue
+            keep.append(b)
+            s0 = self._proj(x - 0.32, y, b[0], w, h, cam_y); s1 = self._proj(x + 0.32, y + 0.45, b[0], w, h, cam_y)
+            r = QRectF(s0.x(), s1.y(), s1.x() - s0.x(), s0.y() - s1.y())
+            p.setPen(QPen(hsv(b[2], 0.3, 1.0, 255), 1.5)); p.setBrush(hsv(b[2], 0.9, 1.0, 220))
+            p.drawRoundedRect(r, 3, 3)
+        self.blocks = keep
+        # the craft: a low wedge with a glow under it
+        self.glow = max(0.0, self.glow - a.dt * 3)
+        cx_, cy_ = self._road(self.CRAFT_Z, a); cx_ += self.lane - 1
+        base = self._proj(cx_, cy_ + 0.12, self.CRAFT_Z, w, h, cam_y)
+        sz = min(w, h) * 0.05
+        g = QRadialGradient(base.x(), base.y() + sz * 0.2, sz * 1.4)
+        g.setColorAt(0, hsv(hue + 0.5, 0.6, 1.0, int(140 + 115 * self.glow))); g.setColorAt(1, QColor(0, 0, 0, 0))
+        p.setPen(Qt.PenStyle.NoPen); p.setBrush(QBrush(g)); p.drawEllipse(QPointF(base.x(), base.y() + sz * 0.2), sz * 1.4, sz * 0.5)
+        body = [QPointF(base.x() - sz, base.y()), QPointF(base.x() - sz * 0.35, base.y() - sz * 0.45),
+                QPointF(base.x() + sz * 0.35, base.y() - sz * 0.45), QPointF(base.x() + sz, base.y())]
+        p.setPen(QPen(QColor(255, 255, 255, 240), 2)); p.setBrush(hsv(hue + 0.5, 0.5, 0.35, 230))
+        p.drawPolygon(QPolygonF(body))
+        # pops from collected blocks
+        nxt = []
+        for q in self.pops:
+            q[0] += q[2] * a.dt; q[1] += q[3] * a.dt; q[3] += 500 * a.dt; q[4] -= a.dt * 1.6
+            if q[4] > 0:
+                nxt.append(q)
+                p.setPen(Qt.PenStyle.NoPen); p.setBrush(hsv(q[5], 0.6, 1.0, int(255 * q[4])))
+                p.drawEllipse(QPointF(q[0], q[1]), 2 + 3 * q[4], 2 + 3 * q[4])
+        self.pops = nxt[-300:]
+
+
 CLASSIC = [Bars, Scope, Ambience, Battery, Particles, Spikes, Starfield, WireVortex, TidalWave, ColorGrid,
-           PrismBloom, LcdAnalyzer, LedEqualizer, SpectrumTerrain, AnalogVU, Lissajous, OrbitalRings]
+           PrismBloom, LcdAnalyzer, LedEqualizer, SpectrumTerrain, AnalogVU, Lissajous, OrbitalRings, VectorRail, BeatHighway]
 
 
 # ======================================================================================= feedback ("MilkDrop-style")
@@ -921,6 +1163,47 @@ MILK = [TunnelVision, SpiralGalaxy, LiquidGold, NeonRain, KaleidoPulse, DeepSea,
 QUALITY = {"low": 320, "medium": 480, "high": 720}
 
 
+# ======================================================================================= imported MilkDrop presets
+class MilkPreset(MilkEffect):
+    """A .milk preset imported with View → Visualizer → Import MilkDrop Presets (see milkpreset.py)."""
+    path = ""
+
+    def __init__(self):
+        self._player = None
+
+    def paint_into(self, fb, a):
+        if self._player is None:
+            from . import milkpreset
+            self._player = milkpreset.Player(milkpreset.load(self.path))
+        self._player.render(fb, a, a.t)
+
+
+_PRESET_CLASSES: dict = {}
+
+
+def preset_dir():
+    from .config import data_dir
+    return data_dir() / "presets"
+
+
+def preset_classes():
+    """One effect class per imported preset file, named after the file (kept between calls)."""
+    d = preset_dir()
+    if np is None or not d.is_dir():
+        return []
+    taken = {c.name.lower() for c in MILK + CLASSIC}
+    out = []
+    for path in sorted(d.glob("*.milk"), key=lambda q: q.name.lower()):
+        key = (str(path), path.stat().st_mtime)
+        cls = _PRESET_CLASSES.get(key)
+        if cls is None:
+            name = path.stem if path.stem.lower() not in taken else path.stem + " (preset)"
+            cls = _PRESET_CLASSES[key] = type("Preset_" + str(len(_PRESET_CLASSES)), (MilkPreset,),
+                                              {"name": name, "path": str(path)})
+        out.append(cls)
+    return out
+
+
 def effect_classes(with_numpy=None):
     with_numpy = np is not None if with_numpy is None else with_numpy
-    return MILK + CLASSIC if with_numpy else list(CLASSIC)
+    return MILK + CLASSIC + preset_classes() if with_numpy else list(CLASSIC)

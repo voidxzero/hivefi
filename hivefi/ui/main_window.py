@@ -40,7 +40,7 @@ from .equalizer import EqualizerPanel
 from .mini import MiniPlayer
 from .tabs_mixin import TabsMixin
 from .extra_panels import ExtraPanelsMixin
-from .panels_mixin import STATE_VERSION, PanelsMixin
+from .panels_mixin import STATE_VERSION, PanelsMixin, heart_style
 from .seekbar import STYLES as SEEK_STYLES
 from .visualizer import STYLES as VIS_STYLES
 from .models import COLUMNS, DEFAULT_HIDDEN, MIME, TrackModel, fmt_time, paint_empty
@@ -649,6 +649,10 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         vm.addSeparator()
         cm = vm.addMenu("Colors"); cm.aboutToShow.connect(lambda: self.vis.fill_colors_menu(cm))
         vm.addAction("Show Visualizer", self.dock_vis.show)
+        vm.addSeparator()
+        vm.addAction("Import MilkDrop Presets…", self.import_presets_dialog)
+        vm.addAction("Import MilkDrop Preset Folder…", lambda: self.import_presets_dialog(folder=True))
+        vm.addAction("Open Presets Folder", self._open_presets_folder)
         v.addAction("Columns View", lambda: self._set_view_mode("browser"))
         v.addAction("Albums View", lambda: self._set_view_mode("albums"))
         a = v.addAction("Expand Album on Click"); a.setCheckable(True); a.setChecked(bool(self.cfg.grid_expand))
@@ -1246,7 +1250,7 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
     def _heart_clicked(self):
         t = self.player.current
         if not t or t.get("source") not in ("local", "remote"):
-            self.btn_heart.setText("♡"); return
+            self.btn_heart.setText("♡"); self.btn_heart.setStyleSheet(heart_style(False)); return
         on = not t.get("starred")
         self.set_star([t], on); t["starred"] = int(on)
         self._update_heart()
@@ -1255,7 +1259,7 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         t = self.player.current
         on = bool(t and t.get("starred"))
         self.btn_heart.setText("♥" if on else "♡")
-        self.btn_heart.setStyleSheet("color: #e0202a;" if on else "")
+        self.btn_heart.setStyleSheet(heart_style(on))
 
     def _on_dur(self, ms):
         self.seek.setRange(0, ms); self.lbl_dur.setText(fmt_time(ms / 1000))
@@ -2159,6 +2163,57 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         self.refresh_playlists(); self.load_source()
 
     # ------------------------------------------------ panels / views / skins
+    # ------------------------------------------------ MilkDrop presets
+    def import_presets_dialog(self, _checked=False, folder=False):
+        """Winamp MilkDrop presets (.milk): copied into the presets folder, each one becomes a visualizer effect."""
+        if folder:
+            d = QFileDialog.getExistingDirectory(self, "Import a folder of MilkDrop presets")
+            paths = [str(q) for q in Path(d).rglob("*.milk")] if d else []
+            if d and not paths:
+                QMessageBox.information(self, "Import presets", "No .milk files in that folder."); return
+        else:
+            paths, _f = QFileDialog.getOpenFileNames(self, "Import MilkDrop presets", "",
+                                                     "MilkDrop presets (*.milk);;All files (*)")
+        if paths:
+            self.import_presets(paths)
+
+    def import_presets(self, paths, quiet=False):
+        """Copy presets in and check that they parse. Returns (imported, with shaders, failed: [(name, why)])."""
+        import shutil
+        from .. import milkpreset, vizfx
+        dest = vizfx.preset_dir(); dest.mkdir(parents=True, exist_ok=True)
+        ok = shaders = 0; failed = []
+        for src in paths:
+            src = Path(src)
+            try:
+                pr = milkpreset.load(str(src))
+            except (OSError, UnicodeError, ValueError) as e:
+                failed.append((src.name, str(e))); continue
+            if not pr.usable:
+                failed.append((src.name, pr.errors[0] if pr.errors else "nothing in it to show")); continue
+            target = dest / src.name
+            n = 2
+            while target.exists() and target.read_bytes() != src.read_bytes():
+                target = dest / f"{src.stem} ({n}){src.suffix}"; n += 1
+            if not target.exists():
+                shutil.copyfile(src, target)
+            ok += 1; shaders += bool(pr.has_shaders)
+        if not quiet:
+            msg = f"Imported {ok} preset{'s' if ok != 1 else ''}. They are in the visualizer's effects " \
+                  "(full screen: ← / →; a visualizer panel: right-click → Effects)."
+            if shaders:
+                msg += f"\n\n{shaders} of them use MilkDrop 2 pixel shaders, which Hivefi cannot run: those look " \
+                       "different from Winamp."
+            if failed:
+                msg += f"\n\n{len(failed)} could not be read:\n" + "\n".join(f"• {n}: {why}" for n, why in failed[:8])
+            QMessageBox.information(self, "Import presets", msg)
+        return ok, shaders, failed
+
+    def _open_presets_folder(self):
+        from .. import vizfx
+        d = vizfx.preset_dir(); d.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(d)))
+
     def _refresh_panels_menu(self, pm):
         for a in getattr(self, "_panel_actions", []):
             pm.removeAction(a)

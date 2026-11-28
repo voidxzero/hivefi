@@ -62,12 +62,19 @@ used as a fallback (no DSP, gapless or crossfade).
 
 ![Full-screen visualizer effects](docs/screenshots/visualizers.jpg)
 
-31 effects, full screen (F8) or as a tab: MilkDrop-style feedback effects (need numpy, among them Flame Spectrum and
+33 effects, full screen (F8) or as a tab: MilkDrop-style feedback effects (need numpy, among them Flame Spectrum and
 Morph Shapes), classic ones like bars, scope, starfield, a wireframe vortex, Tidal Wave, Color Grid and Prism Bloom,
 and analyser looks: LCD Analyzer, LED Equalizer, Spectrum Terrain (a rolling 3D landscape), Analog VU needles,
-Lissajous and Orbital Rings. The visualizer panel adds spectrum, radial, spectrogram and VU meters with selectable
+Lissajous and Orbital Rings; and two game-like ones: Vector Rail, a wireframe rail shooter that locks on
+and fires on the beat, and Beat Highway, a three-lane road shaped by the song with blocks to collect. The visualizer panel adds spectrum, radial, spectrogram and VU meters with selectable
 palettes, and can show any of the full-screen effects too (right-click → Effects), so several visualizer panels can
 each run their own. ← / → change effect, Space cycles automatically.
+
+**Winamp MilkDrop presets** (`.milk`) can be imported with View → Visualizer Style → Import MilkDrop Presets (or a
+whole folder of them); each one becomes an effect. Hivefi runs them itself (no projectM needed): the warp with its
+per-frame and per-pixel equations, decay, the waveform, custom waves and shapes. MilkDrop 2 pixel shaders are not
+supported, so presets built on them look different from Winamp. AVS presets and Winamp visualization plugins (DLLs)
+cannot be used.
 
 ## Skins and layout
 
