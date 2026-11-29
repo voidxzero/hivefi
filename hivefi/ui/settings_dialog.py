@@ -193,6 +193,139 @@ class _Call(QThread):
             self.failed.emit(str(e))
 
 
+class SftpTab(QWidget):
+    """Music on servers reached over SSH (the login SFTP uses): the files themselves, with their folders and tags."""
+
+    def __init__(self, cfg):
+        super().__init__()
+        from .. import sftp
+        self.cfg, self._sftp = cfg, sftp
+        self.servers = [dict(d) for d in cfg.sftp_servers]
+        self._call = None
+        lay = QVBoxLayout(self)
+        intro = QLabel("Play and sync the music on a server you can log in to with SSH (the same login SFTP uses). "
+                       "Hivefi reads the files directly: folders, tags and covers, no music server needed. Your "
+                       "SSH keys, agent and ~/.ssh/config are used; a password works too.")
+        intro.setWordWrap(True); intro.setObjectName("hint")
+        lay.addWidget(intro)
+        row = QHBoxLayout()
+        self.list = QListWidget(); self.list.setMaximumWidth(220)
+        self.list.currentRowChanged.connect(self._show)
+        self.list.itemChanged.connect(lambda it: self._sync_enabled(it))
+        left = QVBoxLayout(); left.addWidget(self.list, 1)
+        b = QHBoxLayout()
+        add = QPushButton("Add"); add.clicked.connect(self._add)
+        self.b_rem = QPushButton("Remove"); self.b_rem.clicked.connect(self._remove)
+        b.addWidget(add); b.addWidget(self.b_rem); left.addLayout(b)
+        row.addLayout(left)
+        self.form_w = QWidget(); f = QFormLayout(self.form_w)
+        self.f_name = QLineEdit(); self.f_name.setPlaceholderText("My server (shown in the library)")
+        self.f_host = QLineEdit(); self.f_host.setPlaceholderText("nas.local, 192.168.1.20 or a Host from ~/.ssh/config")
+        self.f_port = QSpinBox(); self.f_port.setRange(1, 65535); self.f_port.setValue(22)
+        self.f_user = QLineEdit(); self.f_user.setPlaceholderText("empty = your user name / ~/.ssh/config")
+        self.f_pw = QLineEdit(); self.f_pw.setEchoMode(QLineEdit.EchoMode.Password)
+        self.f_pw.setPlaceholderText("empty = SSH key or agent")
+        self.f_key = QLineEdit(); self.f_key.setPlaceholderText("empty = your usual keys")
+        kb = QPushButton("Browse…"); kb.clicked.connect(self._pick_key)
+        krow = QHBoxLayout(); krow.addWidget(self.f_key, 1); krow.addWidget(kb)
+        self.f_root = QLineEdit(); self.f_root.setPlaceholderText("/srv/music  (the music folder on the server)")
+        for lbl, w in (("Name", self.f_name), ("Host", self.f_host), ("Port", self.f_port), ("User", self.f_user),
+                       ("Password", self.f_pw), ("Key file", krow), ("Music folder", self.f_root)):
+            f.addRow(lbl, w)
+        self.test = QPushButton("Test connection"); self.test.clicked.connect(self._test)
+        self.status = QLabel(""); self.status.setWordWrap(True)
+        f.addRow(self.test, self.status)
+        for w in (self.f_name, self.f_host, self.f_user, self.f_pw, self.f_key, self.f_root):
+            w.textEdited.connect(self._store)
+        self.f_port.valueChanged.connect(self._store)
+        row.addWidget(self.form_w, 1)
+        lay.addLayout(row, 1)
+        note = QLabel("The server needs a normal SSH login with a shell (find, stat, head, tail: any Linux, BSD or "
+                      "NAS has them); an SFTP-only account can't be read. The first scan reads the start and end of "
+                      "every music file, later ones only what changed.")
+        note.setWordWrap(True); note.setObjectName("hint")
+        lay.addWidget(note)
+        for d in self.servers:
+            self._item(d)
+        self.list.setCurrentRow(0 if self.servers else -1)
+        self._show(self.list.currentRow())
+
+    def _item(self, d):
+        it = QListWidgetItem(self._sftp.Server.from_dict(d).title or "New server")
+        it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        it.setCheckState(Qt.CheckState.Checked if self.cfg.lib_enabled(f"sftp:{d['id']}") and d.get("enabled", True)
+                         else Qt.CheckState.Unchecked)
+        it.setToolTip("Untick to switch this library off without removing it")
+        self.list.addItem(it)
+
+    def _cur(self):
+        i = self.list.currentRow()
+        return self.servers[i] if 0 <= i < len(self.servers) else None
+
+    def _show(self, i):
+        d = self._cur()
+        self.form_w.setEnabled(d is not None); self.b_rem.setEnabled(d is not None)
+        d = d or {}
+        for w, k in ((self.f_name, "name"), (self.f_host, "host"), (self.f_user, "user"), (self.f_pw, "password"),
+                     (self.f_key, "key_file"), (self.f_root, "root")):
+            w.blockSignals(True); w.setText(str(d.get(k) or "")); w.blockSignals(False)
+        self.f_port.blockSignals(True); self.f_port.setValue(int(d.get("port") or 22)); self.f_port.blockSignals(False)
+        self.status.setText("")
+
+    def _store(self, *_a):
+        d = self._cur()
+        if d is None:
+            return
+        d.update(name=self.f_name.text().strip(), host=self.f_host.text().strip(), port=self.f_port.value(),
+                 user=self.f_user.text().strip(), password=self.f_pw.text(), key_file=self.f_key.text().strip(),
+                 root=self.f_root.text().strip())
+        it = self.list.currentItem()
+        if it is not None:
+            self.list.blockSignals(True); it.setText(self._sftp.Server.from_dict(d).title or "New server")
+            self.list.blockSignals(False)
+
+    def _sync_enabled(self, it):
+        i = self.list.row(it)
+        if 0 <= i < len(self.servers):
+            self.servers[i]["enabled"] = it.checkState() == Qt.CheckState.Checked
+
+    def _add(self):
+        d = {"id": self._sftp.new_id(), "name": "", "host": "", "port": 22, "user": "", "password": "",
+             "key_file": "", "root": "", "enabled": True}
+        self.servers.append(d); self._item(d)
+        self.list.setCurrentRow(len(self.servers) - 1); self.f_host.setFocus()
+
+    def _remove(self):
+        i = self.list.currentRow()
+        if 0 <= i < len(self.servers):
+            self.servers.pop(i); self.list.takeItem(i)
+
+    def _pick_key(self):
+        import os
+        path, _f = QFileDialog.getOpenFileName(self, "SSH private key", os.path.expanduser("~/.ssh"))
+        if path:
+            self.f_key.setText(path); self._store()
+
+    def _test(self):
+        d = self._cur()
+        if not d or not d.get("host"):
+            self.status.setText("Enter the host first."); return
+        if not d.get("root"):
+            self.status.setText("Enter the music folder on the server."); return
+        srv = self._sftp.Server.from_dict(d)
+        self.status.setText("Connecting…"); self.test.setEnabled(False)
+        c = self._call = _Call(lambda: self._sftp.test(srv), self)
+        c.done.connect(lambda msg: (self.status.setText("✓ " + msg), self.test.setEnabled(True)))
+        c.failed.connect(lambda msg: (self.status.setText("✗ " + msg), self.test.setEnabled(True)))
+        c.start()
+
+    def apply(self):
+        """Into the settings: the servers, and which of them are switched off."""
+        keep = [d for d in self.servers if d.get("host")]
+        self.cfg.sftp_servers = [{k: v for k, v in d.items() if k != "enabled"} for d in keep]
+        return [f"sftp:{d['id']}" for d in keep if not d.get("enabled", True)]
+
+
 class SettingsDialog(QDialog):
     def __init__(self, cfg, parent=None):
         super().__init__(parent)
@@ -266,6 +399,8 @@ class SettingsDialog(QDialog):
         f.addRow(load, self.libs_status)
         f.addRow("When the app starts:", self.on_start); f.addRow(self.scrobble); f.addRow(test, self.status)
         tabs.addTab(srv, "Navidrome / Subsonic")
+        self.sftp_tab = SftpTab(cfg)
+        tabs.addTab(self.sftp_tab, "SSH / SFTP")
 
         self.tray = QCheckBox("Show system tray icon"); self.tray.setChecked(cfg.show_tray)
         self.menu_sep = QCheckBox("Show the menu bar (File, Edit, View…) in its own window instead of in the main window")
@@ -490,7 +625,10 @@ class SettingsDialog(QDialog):
             self.hotkeys_tab.apply_to_window()
         c = self.cfg
         c.library_dirs = self.folders()
-        c.libraries_off = self.disabled_folders() + ([] if self.enabled.isChecked() else [c.NAVIDROME])
+        server_parts = [k for k in c.libraries_off if k.startswith(c.NAVIDROME + ":")]    # set from View → Libraries
+        sftp_off = self.sftp_tab.apply()
+        c.libraries_off = self.disabled_folders() + ([] if self.enabled.isChecked() else [c.NAVIDROME]) \
+            + server_parts + sftp_off
         c.server_url, c.username, c.password = self.url.text().strip(), self.user.text().strip(), self.pw.text()
         c.sync_interval_min, c.sync_on_start = self.interval.value(), self.on_start.currentData() != "off"
         c.sync_start_ask = self.on_start.currentData() == "ask"

@@ -11,13 +11,24 @@ from PyQt6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboB
                              QStackedWidget,
                              QTabWidget, QTableView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import convert, devices, gpod
+from .. import convert, devices, gpod, organizer
 from ..progress import Tracker, fmt_eta, fmt_speed
 from ..stats import fmt_size
+from .device_files import DeviceFiles
 from .icons import glyph_icon
 from .models import fmt_time
 
 MUSIC_COLOR, OTHER_COLOR = QColor("#4a90d9"), QColor("#e0a030")
+NAMINGS = [   # the File names choices of the Sync tab (any pattern can be typed too)
+    ("Artist / Album / 01 - Title", organizer.DEFAULT_PATTERN),
+    ("Artist / Year - Album / 01 - Title", "%albumartist%/%year% - %album%/%disc%%track% - %title%"),
+    ("Artist / Album (Year) / 01 Title", "%albumartist%/%album% (%year%)/%disc%%track% %title%"),
+    ("Artist - Album / 01 - Title", "%albumartist% - %album%/%disc%%track% - %title%"),
+    ("Artist / Album / 01 - Artist - Title", "%albumartist%/%album%/%disc%%track% - %artist% - %title%"),
+    ("Genre / Artist / Album / 01 - Title", "%genre%/%albumartist%/%album%/%disc%%track% - %title%"),
+    ("Album / 01 - Title", "%album%/%disc%%track% - %title%"),
+    ("Artist - Title (one folder)", "%artist% - %title%"),
+]
 
 
 class StorageBar(QWidget):
@@ -156,8 +167,8 @@ class DevicesWindow(QDialog):
         self.combo.currentIndexChanged.connect(self._select)
         self.b_refresh = QPushButton("Refresh"); self.b_refresh.clicked.connect(self.refresh_devices)
         self.b_folder = QPushButton("Add Folder…"); self.b_folder.clicked.connect(self._add_folder)
-        self.b_folder.setToolTip("Use a player mounted somewhere Hivefi does not look (it must have a .rockbox or "
-                                 "iPod_Control folder)")
+        self.b_folder.setToolTip("Use a player or phone mounted somewhere Hivefi does not look (any folder: a Rockbox or "
+                                 "iPod folder is recognised, anything else is shown as plain folders)")
         self.b_eject = QPushButton(); self.b_eject.clicked.connect(self._eject)
         self.b_eject.setIcon(glyph_icon("eject")); self.b_eject.setIconSize(QSize(18, 18))
         self.b_eject.setToolTip("Eject the device"); self.b_eject.setAccessibleName("Eject")
@@ -173,6 +184,11 @@ class DevicesWindow(QDialog):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_summary(), "Summary")
         self.tabs.addTab(self._build_music(), "Music")
+        self.files = DeviceFiles(self._start, main)
+        self.files.changed.connect(self._files_changed)
+        self.tabs.addTab(self.files, "Files")
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self._files_dirty = False
         self.tabs.addTab(self._build_playlists(), "Playlists")
         self.tabs.addTab(self._build_sync(), "Sync")
         self.stack.addWidget(self.empty); self.stack.addWidget(self.tabs)
@@ -271,16 +287,33 @@ class DevicesWindow(QDialog):
                                 "as the iPod is read")
         self.o_remove = QCheckBox("Remove music an earlier sync put there that is no longer chosen")
         self.o_remove.setToolTip("Only what Hivefi itself put on the device is ever removed by a sync")
+        self.o_recopy = QCheckBox("Copy everything again, even what is already there (repairs damaged copies)")
+        self.o_recopy.setToolTip("For this sync only: files that look current are written again")
         self.l_dir = QLabel("Music folder")
+        self.l_names = QLabel("File names")
+        self.o_names = QComboBox(); self.o_names.setEditable(True)
+        self.o_names.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        for label, pat in NAMINGS:
+            self.o_names.addItem(f"{label}:  {pat}", pat)
+        self.o_names.setToolTip("How files are named below the music folder. Pick one or type your own with "
+                                + ", ".join(f"%{x}%" for x in organizer.TOKENS) + "; / makes folders.\n"
+                                "Changing it renames the files an earlier sync put there; nothing is sent again.")
+        self.names_preview = QLabel(""); self.names_preview.setObjectName("hint")
         opts.addWidget(QLabel("Convert"), 0, 0); opts.addWidget(self.o_conv, 0, 1)
         opts.addWidget(QLabel("to"), 0, 2); opts.addWidget(self.o_fmt, 0, 3)
         opts.addWidget(self.l_dir, 1, 0); opts.addWidget(self.o_dir, 1, 1, 1, 3)
+        opts.addWidget(self.l_names, 7, 0); opts.addWidget(self.o_names, 7, 1, 1, 3)
+        opts.addWidget(self.names_preview, 8, 1, 1, 3)
         opts.addWidget(self.o_server, 2, 0, 1, 4); opts.addWidget(self.o_pls, 3, 0, 1, 4)
         opts.addWidget(self.o_remove, 4, 0, 1, 4); opts.addWidget(self.o_plays, 5, 0, 1, 4)
+        opts.addWidget(self.o_recopy, 6, 0, 1, 4)
         opts.setColumnStretch(3, 1)
         for sig in (self.o_fmt.currentIndexChanged, self.o_conv.currentIndexChanged):
             sig.connect(self._profile_changed)
         self.o_dir.editingFinished.connect(self._profile_changed)
+        self.o_names.activated.connect(self._naming_picked)
+        self.o_names.lineEdit().editingFinished.connect(self._profile_changed)
+        self.o_names.lineEdit().textEdited.connect(lambda _t: self._preview_names())
         for c in (self.o_server, self.o_pls, self.o_remove, self.o_plays):
             c.toggled.connect(self._profile_changed)
         self.sel_info = QLabel(); self.sel_info.setWordWrap(True)
@@ -347,6 +380,9 @@ class DevicesWindow(QDialog):
         self.lib = devices.open_library(self.dev)
         self._profile = devices.clean_profile(self.cfg.devices.get(self.dev.uid), self.dev.kind)
         self.stack.setCurrentWidget(self.tabs)
+        self.tabs.setTabVisible(self.tabs.indexOf(self.files), self.dev.files)
+        self.files.set_root(self.dev.mount if self.dev.files else "")
+        self._files_dirty = False
         self.model.set_tracks([])
         self._fill_summary(); self._fill_sync()
         writable = self.lib.writable
@@ -409,11 +445,30 @@ class DevicesWindow(QDialog):
         if d.kind == "rockbox":
             self.note.setText("Rockbox reads the tags of new music itself: on the player, run Settings → General "
                               "Settings → Database → Update Now after a sync (or turn on Auto Update there).")
+        elif d.kind == "android":
+            self.note.setText("The phone finds new music by itself (its media scanner can take a minute). Copying "
+                              "over MTP is slower than to a USB drive. Arrange the folders on the Files tab.")
+        elif d.files:
+            self.note.setText("Plain folders and files: the Files tab arranges them, Sync fills them from the library.")
         elif not gpod.available():
             self.note.setText(self.lib.why_not if self.lib else "")
         else:
             self.note.setText("Formats an iPod can't play (FLAC, Ogg, Opus…) and anything above 48 kHz are converted "
                               "while they are copied.")
+
+    # --- files -------------------------------------------------------------------------------------------------------
+    def _files_changed(self):
+        """Something was added, moved or removed on the Files tab: the music list is read again when it is next shown
+        (the tags of files already seen come from the cache, so that is quick)."""
+        self._files_dirty = True
+        if self.tabs.currentWidget() is not self.files:
+            self._tab_changed()
+
+    def _tab_changed(self, *_a):
+        if (self._files_dirty and self.dev and self.dev.files and not self._busy
+                and self.tabs.currentWidget() is not self.files):
+            self._files_dirty = False
+            self._load()
 
     # --- music ---------------------------------------------------------------------------------------------------------
     def _chosen(self):
@@ -530,7 +585,7 @@ class DevicesWindow(QDialog):
             b.blockSignals(True)
         (self.r_all if p["what"] == "all" else self.r_sel).setChecked(True)
         self.o_fmt.clear()
-        if kind == "rockbox":
+        if self.dev.files:
             self.o_fmt.addItem("(choose a format)", None)
             for label in convert.FORMATS:
                 self.o_fmt.addItem(label, label)
@@ -539,10 +594,19 @@ class DevicesWindow(QDialog):
                           "MP3 192 kbps"):
                 self.o_fmt.addItem(label, label)
         self.o_fmt.setCurrentIndex(max(0, self.o_fmt.findData(p["fmt"])))
-        self.o_conv.setItemText(0, "Nothing" if kind == "rockbox" else devices.CONVERT["needed"])
+        self.o_conv.setItemText(0, "Nothing" if self.dev.files else devices.CONVERT["needed"])
         self.o_conv.setCurrentIndex(max(0, self.o_conv.findData(p["convert"])))
         self.o_dir.setText(p["music_dir"])
-        self.o_dir.setVisible(kind == "rockbox"); self.l_dir.setVisible(kind == "rockbox")
+        self.o_dir.setVisible(self.dev.files); self.l_dir.setVisible(self.dev.files)
+        for w in (self.o_names, self.l_names, self.names_preview):
+            w.setVisible(self.dev.files)
+        self.o_names.blockSignals(True)
+        i = self.o_names.findData(p["pattern"])
+        if i >= 0:
+            self.o_names.setCurrentIndex(i)
+        self.o_names.setEditText(p["pattern"])
+        self.o_names.blockSignals(False)
+        self._preview_names(tracks)
         self.o_server.setChecked(p["server"]); self.o_server.setVisible(any(t.get("source") == "remote" for t in tracks))
         self.o_pls.setChecked(p["playlists_too"]); self.o_remove.setChecked(p["remove"])
         self.o_plays.setChecked(p["import_plays"]); self.o_plays.setVisible(kind == "ipod")
@@ -585,17 +649,41 @@ class DevicesWindow(QDialog):
         return [lst.item(i).data(Qt.ItemDataRole.UserRole) for i in range(lst.count())
                 if lst.item(i).checkState() == Qt.CheckState.Checked] if lst else []
 
+    def _pattern_text(self):
+        """The pattern in the box (a preset shows as 'Name:  pattern')."""
+        txt = self.o_names.currentText().strip()
+        i = self.o_names.findText(txt)
+        return self.o_names.itemData(i) if i >= 0 else txt.split(":  ", 1)[-1].strip() if ":  " in txt else txt
+
+    def _naming_picked(self, i):
+        self.o_names.setEditText(self.o_names.itemData(i))
+        self._profile_changed()
+
+    def _preview_names(self, tracks=None):
+        """'e.g. Music/Artist/Album/01 - Title.flac' from a real track of the library."""
+        if not self.dev or not self.dev.files:
+            return
+        tracks = tracks if tracks is not None else self._library()[0]
+        t = next((x for x in tracks if x.get("title") and x.get("album") and x.get("track_no")), None) or \
+            dict(title="Title", artist="Artist", album_artist="Artist", album="Album", track_no=1, year=2024,
+                 suffix="flac")
+        pat = self._pattern_text() or organizer.DEFAULT_PATTERN
+        md = self.o_dir.text().strip().strip("/")
+        rel = organizer.render(t, (f"{md}/" if md else "") + pat)
+        self.names_preview.setText(f"e.g. {rel}.{(t.get('suffix') or 'flac').lower()}")
+
     def _profile_changed(self, *_a):
         if not self.dev:
             return
         p = self._profile
-        p.update(what="all" if self.r_all.isChecked() else "selected", fmt=self.o_fmt.currentData(),
+        pattern = self._pattern_text() or organizer.DEFAULT_PATTERN
+        p.update(pattern=pattern, what="all" if self.r_all.isChecked() else "selected", fmt=self.o_fmt.currentData(),
                  convert=self.o_conv.currentData() or "needed", music_dir=self.o_dir.text().strip().strip("/"),
                  server=self.o_server.isChecked(), playlists_too=self.o_pls.isChecked(), remove=self.o_remove.isChecked(),
                  import_plays=self.o_plays.isChecked(),
                  artists=self._checked("Artists"), albums=self._checked("Albums"), genres=self._checked("Genres"),
                  playlists=self._checked("Playlists"))
-        if self.dev.kind == "rockbox" and p["convert"] != "needed" and not p["fmt"]:
+        if self.dev.files and p["convert"] != "needed" and not p["fmt"]:
             p["fmt"] = "MP3 V0 (VBR ~245 kbps)"
             self.o_fmt.blockSignals(True); self.o_fmt.setCurrentIndex(self.o_fmt.findData(p["fmt"]))
             self.o_fmt.blockSignals(False)
@@ -603,6 +691,7 @@ class DevicesWindow(QDialog):
         self.cfg.devices = {**self.cfg.devices, self.dev.uid: self._profile}
         self.cfg.save()
         self._enable_choice()
+        self._preview_names()
         self._sum_timer.start()
 
     def _update_selection_summary(self):
@@ -622,7 +711,7 @@ class DevicesWindow(QDialog):
     def _sync(self, dry):
         if not self.lib or self._busy:
             return
-        p = dict(self._profile)
+        p = dict(self._profile, recopy=self.o_recopy.isChecked())
         tracks, pls = self._library()
         sel, chosen_pls = devices.select(p, tracks, pls)
         api = self.main.api
@@ -635,6 +724,8 @@ class DevicesWindow(QDialog):
             _t, _u, free = devices.storage(self.dev.mount)
             parts = [f"{len(sp.add)} to add", f"{len(sp.replace)} changed", f"{sp.keep} already there",
                      f"{len(sp.remove)} to remove"]
+            if getattr(sp, "moved", 0):
+                parts.insert(3, f"{sp.moved} to rename")
             if chosen_pls:
                 parts.append(f"{len(chosen_pls)} playlist(s)")
             if sp.missing:
@@ -650,10 +741,18 @@ class DevicesWindow(QDialog):
                     self, "Sync", msg + "\n\nSync anyway? Copying stops when the device is full.") \
                     != QMessageBox.StandardButton.Yes:
                 return
-            if sp.remove and QMessageBox.question(
-                    self, "Sync", f"{len(sp.remove)} track(s) that an earlier sync put on the device are no longer "
-                    "chosen and will be removed from it. Continue?") != QMessageBox.StandardButton.Yes:
-                return
+            dupes = getattr(sp, "dupes", 0)
+            if sp.remove:
+                why = []
+                if len(sp.remove) - dupes:
+                    why.append(f"{len(sp.remove) - dupes} track(s) that an earlier sync put on the device are no "
+                               "longer chosen")
+                if dupes:
+                    why.append(f"{dupes} copie(s) an earlier sync made of music that was already on the device in "
+                               "your own folders (the originals stay)")
+                if QMessageBox.question(self, "Sync", "\n".join(why) + "\n\nThey will be removed from the device. "
+                                        "Continue?") != QMessageBox.StandardButton.Yes:
+                    return
             ipod = self.dev.kind == "ipod"
 
             def run(prog):
@@ -665,6 +764,11 @@ class DevicesWindow(QDialog):
 
     def _synced(self, r):
         st, pls = r
+        self.o_recopy.setChecked(False)                      # a one-off
+        if self.dev and self.dev.files and not st.get("cancelled") and self._profile:
+            # the naming this sync used: if it is changed later, these files are renamed instead of sent again
+            self._profile["synced_full"] = devices.full_pattern(self._profile)
+            self.cfg.devices = {**self.cfg.devices, self.dev.uid: self._profile}; self.cfg.save()
         msg = (f"Done: {st['added']} added, {st['kept']} already there, {st['removed']} removed"
                + (f", {st['playlists']} playlist(s)" if st.get("playlists") else "")
                + (" (cancelled)" if st.get("cancelled") else "") + ".")
@@ -674,7 +778,7 @@ class DevicesWindow(QDialog):
         self.main.statusBar().showMessage(msg, 10000)
         if st["errors"]:
             QMessageBox.warning(self, "Sync", "\n".join(st["errors"][:12]) + ("\n…" if len(st["errors"]) > 12 else ""))
-        if self.dev and self.dev.kind == "rockbox":
+        if self.dev and self.dev.files:
             self._load()                                     # new files: their tags are read from the device
         else:
             self._loaded(pls=pls)
@@ -744,11 +848,8 @@ class DevicesWindow(QDialog):
         self.status.setText("Stopping…")
 
     def _add_folder(self):
-        d = QFileDialog.getExistingDirectory(self, "The player's folder (where .rockbox or iPod_Control is)")
+        d = QFileDialog.getExistingDirectory(self, "The player's folder (its top: where .rockbox, iPod_Control or Music is)")
         if not d:
-            return
-        if not devices.probe(d):
-            QMessageBox.information(self, "Devices", "That folder has no .rockbox or iPod_Control folder in it.")
             return
         if d not in self.cfg.device_folders:
             self.cfg.device_folders = self.cfg.device_folders + [d]; self.cfg.save()

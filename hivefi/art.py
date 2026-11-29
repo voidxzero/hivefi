@@ -113,6 +113,10 @@ def album_art(tracks: list, api=None, size=0, folders=3, per_folder=3) -> bytes 
                 return data
         with _none_lock:
             _none.add(tried)
+    for t in [t for t in tracks if t.get("source") == "sftp"][:per_folder]:     # a server over SSH
+        data = get_art(t)
+        if data:
+            return data
     if api is not None:
         for t in tracks:
             if t.get("source") == "remote" and t.get("cover_id"):
@@ -122,6 +126,9 @@ def album_art(tracks: list, api=None, size=0, folders=3, per_folder=3) -> bytes 
 
 def get_art(track: dict, api=None, size=0) -> bytes | None:
     """Return image bytes for a track dict, or None."""
+    if track.get("source") == "sftp":                    # a server over SSH: embedded (saved by the scan) or folder.jpg
+        from . import sftp
+        return sftp.get_art(track)
     if track.get("source") == "local" and track.get("path"):
         p = track["path"]
         cache = _local_cache(p)

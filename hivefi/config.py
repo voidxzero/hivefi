@@ -138,6 +138,7 @@ class Config:
     notify_track: bool = False           # a desktop notification when the song changes
     notify_only_inactive: bool = True    # ... but not while the Hivefi window is in front
     animations: bool = True              # short fades on tab switches, jumps and opened albums
+    sftp_servers: list = field(default_factory=list)   # music on servers over SSH: {id, name, host, port, user, ...}
     device_popup: bool = True            # open the Devices window when an iPod / Rockbox player is plugged in
     extra_panels: list = field(default_factory=list)   # View → Panels → Add Panel copies: {"id", "kind", own settings}
     np_fields: list = field(default_factory=lambda: ["title", "artist", "album"])   # what Now Playing shows, in order
@@ -179,6 +180,8 @@ class Config:
 
     def track_enabled(self, t: dict) -> bool:
         """Is this track part of a library that is currently switched on?"""
+        if t["source"] == "sftp":
+            return self.lib_enabled(f"sftp:{t.get('folder_id')}")
         if t["source"] == "remote":
             if not self.lib_enabled(self.NAVIDROME):
                 return False

@@ -87,7 +87,8 @@ def test_recognises_players(tmp_path, monkeypatch):
     (tmp_path / "stick").mkdir()
     monkeypatch.setenv("HIVEFI_DEVICE_DIRS", os.pathsep.join(map(str, (rb, tmp_path / "ipod", tmp_path / "stick"))))
     found = {d.kind: d for d in devices.find()}
-    assert set(found) == {"rockbox", "ipod"}                                     # a plain folder is not a player
+    assert set(found) == {"rockbox", "ipod", "storage"}           # a folder you list yourself is plain storage
+    assert not found["storage"].player
     r, i = found["rockbox"], found["ipod"]
     assert r.model == "iPod Video (5th/5.5th gen)" and r.rockbox["Version"] == "4.0-abc"
     assert i.firmware == "1.1.2" and i.uid == "ipod:000A27001234ABCD" and i.sysinfo["ModelNumStr"] == "xA450"
@@ -403,3 +404,189 @@ def test_conversion_reports_its_own_progress(tmp_path):
     t("Syncing 1/2", 1, 2, sub=("Converting a.flac", 0.5)); t("Syncing 1/2", 1, 2, 1000)
     assert out[0]["sub"] == ("Converting a.flac", 0.5) and out[-1]["sub"] is None
     assert "Converting a.flac 50%" in progress.describe(out[0])
+
+
+def test_android_and_usb_storage_are_found(tmp_path, monkeypatch):
+    stick = tmp_path / "media" / "user" / "STICK"; (stick / "Music").mkdir(parents=True)
+    drive = tmp_path / "media" / "user" / "BACKUP"; drive.mkdir(parents=True)
+    phone = tmp_path / "gvfs" / "mtp:host=SAMSUNG_Android_RF8N1234ABC"
+    (phone / "Internal storage" / "Music").mkdir(parents=True); (phone / "SD card").mkdir()
+    monkeypatch.setattr(devices, "REMOVABLE_ROOTS", (str(tmp_path / "media") + "/",))
+    monkeypatch.setattr(devices, "mounts", lambda: [("/dev/sdx1", str(stick), "vfat"), ("/dev/sdy1", str(drive), "exfat"),
+                                                     ("/dev/sda2", str(tmp_path), "ext4")])
+    monkeypatch.setattr(devices, "mtp_devices", lambda: [
+        (str(phone / s), devices._mtp_name("SAMSUNG_Android_RF8N1234ABC") + f" ({s})", f"x/{s}")
+        for s in ("Internal storage", "SD card")])
+    found = {d.title: d for d in devices.find()}
+    assert {d.kind for d in found.values()} == {"storage", "android"} and len(found) == 4
+    assert found["SAMSUNG Android (Internal storage)"].files and found["SAMSUNG Android (SD card)"].player
+    sticks = [d for d in found.values() if d.kind == "storage"]
+    assert sorted(d.player for d in sticks) == [False, True]       # a drive without a Music folder is not a player
+    assert all(isinstance(devices.open_library(d), devices.RockboxLibrary) for d in found.values())
+    rows = dict(devices.summary(sticks[0], battery=""))
+    assert rows["Type"] == "USB player / drive" and "Battery" not in rows and "Firmware" not in rows
+
+
+def test_files_tab_manages_folders(win, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QMimeData, QUrl
+    from PyQt6.QtWidgets import QMessageBox
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
+    from tests.test_gui import wait
+    from hivefi import devicesync
+    from hivefi.ui import device_files
+    rb = rockbox(tmp_path)
+    (rb / "Music" / "A").mkdir(parents=True); (rb / "Music" / "A" / "x.mp3").write_bytes(b"1" * 100)
+    devicesync.write_manifest(rb, {"Music/A/x.mp3"})
+    w = win; w.cfg.device_popup = False; w.cfg.device_folders = [str(rb)]
+    dw = w.open_devices()
+
+    def idle():
+        for _ in range(100):
+            wait(100)
+            if not dw._busy:
+                return
+    idle(); idle()
+    f = dw.files
+    assert dw.dev.files and dw.tabs.isTabVisible(dw.tabs.indexOf(f)) and f.root == str(rb)
+    dw.tabs.setCurrentWidget(f)
+    # rename a folder: the sync record follows
+    m = f.model
+    idx = m.index(str(rb / "Music" / "A"))
+    assert m.setData(idx, "Artist A")
+    assert (rb / "Music" / "Artist A" / "x.mp3").exists() and devicesync.read_manifest(rb) == {"Music/Artist A/x.mp3"}
+    assert not m.setData(m.index(str(rb / "Music" / "Artist A")), "bad/name") and "can't be used" in warned[-1]
+    # move it by a drop onto another folder
+    (rb / "Other").mkdir()
+    md = QMimeData(); md.setUrls([QUrl.fromLocalFile(str(rb / "Music" / "Artist A"))])
+    m.dropMimeData(md, 0, -1, -1, m.index(str(rb / "Other"))); idle()
+    assert (rb / "Other" / "Artist A" / "x.mp3").exists() and devicesync.read_manifest(rb) == {"Other/Artist A/x.mp3"}
+    # files from the computer and library tracks are copied in
+    outside = tmp_path / "loose.mp3"; outside.write_bytes(b"2" * 50)
+    md = QMimeData(); md.setUrls([QUrl.fromLocalFile(str(outside))])
+    m.dropMimeData(md, 0, -1, -1, m.index(str(rb / "Other"))); idle()
+    assert (rb / "Other" / "loose.mp3").read_bytes() == outside.read_bytes() and outside.exists()
+    lib = [t for t in w.db.all_tracks("local") if t.get("path") and os.path.exists(t["path"])][:1]
+    if lib:
+        f._tracks_dropped(str(rb / "Other"), [lib[0]["id"]]); idle()
+        assert (rb / "Other" / os.path.basename(lib[0]["path"])).exists()
+    # a second copy of the same name gets " (2)"
+    device_files.copy_into([outside], rb / "Other")
+    assert (rb / "Other" / "loose (2).mp3").exists()
+    # delete: gone from the device and from the record
+    assert device_files.delete([rb / "Other" / "Artist A"], str(rb)) == (1, [])
+    assert not (rb / "Other" / "Artist A").exists() and devicesync.read_manifest(rb) == set()
+    # the music list is read again when it is next shown
+    assert dw._files_dirty
+    f.changed.emit(); dw.tabs.setCurrentIndex(1); idle()
+    assert not dw._files_dirty and any(t["title"] == "loose" or t["path"].endswith("loose.mp3") for t in dw.model.tracks)
+    dw.close()
+
+
+def test_moves_fall_back_to_copy_and_delete(tmp_path, monkeypatch):
+    from hivefi.ui import device_files
+    root = tmp_path / "dev"; (root / "a" / "sub").mkdir(parents=True); (root / "a" / "sub" / "s.mp3").write_bytes(b"s")
+    (root / "b").mkdir()
+    real = os.rename
+    monkeypatch.setattr(device_files.os, "rename", lambda *a: (_ for _ in ()).throw(OSError(95, "not supported")))
+    assert device_files.move_into([root / "a"], root / "b", str(root)) == (1, [])
+    monkeypatch.setattr(device_files.os, "rename", real)
+    assert (root / "b" / "a" / "sub" / "s.mp3").read_bytes() == b"s" and not (root / "a").exists()
+    assert device_files.move_into([root / "b"], root / "b" / "a", str(root)) == (0, [])     # never into itself
+
+
+@need_ffmpeg
+def test_conversions_are_made_locally_and_copies_land_whole(tmp_path, library, monkeypatch):
+    """Encoders seek back to write the length; on a phone over MTP that failed and left files without one (slow to
+    start, 0:00). Conversions are made in a local temporary folder and copied over in one pass, as '.part' first."""
+    from hivefi import convert, devicesync
+    rb = rockbox(tmp_path)
+    seen = []
+    real = convert.run
+    monkeypatch.setattr(convert, "run", lambda src, dst, *a, **k: (seen.append(str(dst)), real(src, dst, *a, **k))[1])
+    lib = devices.open_library(devices.probe(rb)); lib.load()
+    p = devices.clean_profile({"convert": "lossless", "fmt": "MP3 V0 (VBR ~245 kbps)"}, "rockbox")
+    st = lib.run_sync(lib.plan_sync(list(library.values()), {}, p))
+    assert st["added"] == 4 and not st["errors"] and seen and not any(s.startswith(str(rb)) for s in seen)
+    files = [f for f in (rb / "Music").rglob("*") if f.is_file()]
+    assert files and not any(f.name.endswith(".part") for f in files)
+    for f in files:                                               # every file has its length
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(f)],
+                             capture_output=True, text=True).stdout.strip()
+        assert float(out) > 1.5, f
+    # a copy cut short is not taken for a finished one; "copy again" writes everything once more
+    lib.load()
+    assert lib.plan_sync(list(library.values()), {}, p).keep == 4
+    again = dict(p, recopy=True)
+    sp = lib.plan_sync(list(library.values()), {}, again)
+    assert sp.keep == 0 and len(sp.replace) == 4
+    # a device that can't rename: written under its own name instead
+    monkeypatch.setattr(devicesync.os, "replace", lambda *a: (_ for _ in ()).throw(OSError(95, "no rename")))
+    src = tmp_path / "s.bin"; src.write_bytes(b"abc")
+    devicesync.place(src, tmp_path / "d.bin")
+    assert (tmp_path / "d.bin").read_bytes() == b"abc" and not (tmp_path / "d.bin.part").exists()
+
+
+@need_ffmpeg
+def test_server_tracks_are_converted_and_bad_copies_repaired(tmp_path, library, monkeypatch):
+    """Server tracks were downloaded as they are (FLAC) and saved under the .mp3 name the conversion should have made,
+    which Rockbox could not play. They are converted now, and such files are made again by the next sync."""
+    from hivefi import devicesync
+    flac = library["One"]["path"]
+    monkeypatch.setattr(devicesync, "_download", lambda api, t, out, timeout=60: shutil.copyfile(flac, out))
+    remote = dict(title="Server Song", artist="Srv", album_artist="Srv", album="Cloud", track_no=1, duration=2.0,
+                  suffix="flac", size=os.path.getsize(flac), source="remote", remote_id="r1", key="sub:r1")
+    rb = rockbox(tmp_path)
+    lib = devices.open_library(devices.probe(rb)); lib.load()
+    p = devices.clean_profile({"convert": "lossless", "fmt": "MP3 320 kbps", "server": True}, "rockbox")
+    sp = lib.plan_sync([remote], {}, p)
+    assert sp.extra[0].items[0].action == "download_convert"
+    st = lib.run_sync(sp)
+    out = rb / sp.extra[0].items[0].rel
+    assert not st["errors"] and out.suffix == ".mp3" and devicesync.sniff(out) == "mp3"
+    lib.load()
+    assert lib.plan_sync([remote], {}, p).keep == 1                     # done properly: left alone next time
+    shutil.copyfile(flac, out)                                          # what the old sync left behind
+    assert devicesync.sniff(out) == "flac" and not devicesync.content_matches(out)
+    sp = lib.plan_sync([remote], {}, p)
+    assert sp.keep == 0 and sp.extra[0].items[0].action == "download_convert"
+    lib.run_sync(sp)
+    assert devicesync.sniff(out) == "mp3"
+    for path, fam in ((library["Three"]["path"], "mp3"), (library["Four"]["path"], "ogg"), (flac, "flac")):
+        assert devicesync.sniff(path) == fam
+
+
+@need_ffmpeg
+def test_naming_change_renames_and_existing_music_is_not_copied_again(tmp_path, library):
+    from hivefi import devicesync, organizer
+    rb = rockbox(tmp_path)
+    tracks = [library["One"], library["Three"]]
+    lib = devices.open_library(devices.probe(rb)); lib.load()
+    p = devices.clean_profile({}, "rockbox")
+    assert lib.run_sync(lib.plan_sync(tracks, {}, p))["added"] == 2
+    p["synced_full"] = devices.full_pattern(p)
+    before = sorted(devicesync.read_manifest(rb))
+    # another naming: the files are renamed, not sent again, and nothing is left behind
+    p2 = dict(p, pattern="%albumartist% - %album%/%track% %title%", remove=True)
+    lib.load(); sp = lib.plan_sync(tracks, {}, p2)
+    assert sp.moved == 2 and not sp.add and not sp.replace and not sp.remove
+    st = lib.run_sync(sp)
+    assert st["moved"] == 2 and st["added"] == 0 and st["removed"] == 0
+    after = sorted(devicesync.read_manifest(rb))
+    assert after != before and all((rb / r).is_file() for r in after) and not any((rb / r).exists() for r in before)
+    assert not (rb / "Music" / "Band").exists()                     # emptied folders are gone
+    # music you put there yourself, in your own folders, is recognised and not copied again
+    rb2 = rockbox(tmp_path / "second")
+    own = rb2 / "My Stuff" / "Band - Alb" / "track one.flac"; own.parent.mkdir(parents=True)
+    shutil.copyfile(library["One"]["path"], own)
+    lib2 = devices.open_library(devices.probe(rb2)); lib2.load()
+    sp = lib2.plan_sync(tracks, {}, p)
+    assert len(sp.add) == 1 and sp.keep == 1                          # only "Three" is new
+    # a duplicate an earlier (older) sync made of it is offered for removal; the original stays
+    dup = rb2 / (organizer.render(library["One"], devices.full_pattern(p)) + ".flac")
+    dup.parent.mkdir(parents=True); shutil.copyfile(library["One"]["path"], dup)
+    devicesync.write_manifest(rb2, {dup.relative_to(rb2).as_posix()})
+    lib2.load(); sp = lib2.plan_sync(tracks, {}, p)
+    assert sp.dupes == 1 and [Path(t["path"]).name for t in sp.remove] == [dup.name]
+    lib2.run_sync(sp)
+    assert own.exists() and not dup.exists()

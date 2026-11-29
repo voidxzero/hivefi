@@ -30,6 +30,10 @@ IPOD_PLAYS = {"mp3", "m4a", "m4b", "aac", "wav", "aif", "aiff"}       # what App
 IPOD_FILETYPE = {"mp3": "MPEG audio file", "m4a": "AAC audio file", "m4b": "AAC audio book file", "aac": "AAC audio file",
                  "wav": "WAV audio file", "aif": "AIFF audio file", "aiff": "AIFF audio file"}
 FS_TYPES = {"vfat", "msdos", "exfat", "hfsplus", "hfs", "fuseblk", "ntfs", "ntfs3", "fat", "fat32"}
+MTP_FS = {"fuse.jmtpfs", "fuse.simple-mtpfs", "fuse.aft-mtp-mount", "fuse.go-mtpfs", "fuse.android-file-transfer"}
+REMOVABLE_ROOTS = ("/media/", "/run/media/")             # where the desktop mounts USB drives and players
+KIND_LABELS = {"rockbox": "Rockbox", "ipod": "iPod (Apple firmware)", "android": "Android phone / tablet",
+               "storage": "USB player / drive"}
 IPOD_DEFAULT_FMT = "AAC 256 kbps (m4a)"
 CONVERT = {"needed": "Only files the player can't play", "lossless": "Lossless files (FLAC, WAV, ALAC…)",
            "all": "Every file"}
@@ -86,7 +90,7 @@ def _ci(base: Path, *names) -> Path | None:
 @dataclass
 class Device:
     mount: str
-    kind: str                       # rockbox | ipod
+    kind: str                       # rockbox | ipod | android (MTP) | storage (any other USB player / drive)
     name: str = ""
     uid: str = ""                   # stable across connections: sync settings are kept under it
     block: str = ""
@@ -100,7 +104,17 @@ class Device:
 
     @property
     def kind_label(self):
-        return "Rockbox" if self.kind == "rockbox" else "iPod (Apple firmware)"
+        return KIND_LABELS.get(self.kind, self.kind)
+
+    @property
+    def files(self) -> bool:
+        """Plain files and folders (everything but an iPod with Apple's firmware, which keeps a database)."""
+        return self.kind != "ipod"
+
+    @property
+    def player(self) -> bool:
+        """Clearly a music player (not just any USB drive): worth opening the Devices window for."""
+        return self.kind != "storage" or _ci(Path(self.mount), "Music") is not None
 
     @property
     def title(self):
@@ -184,12 +198,18 @@ def _label_and_uuid(block):
     return lab, uid
 
 
-def probe(mount, block="", fstype="") -> Device | None:
-    """What is mounted at `mount`, if it is a Rockbox player or an iPod."""
+def probe(mount, block="", fstype="", generic=None, name="", uid="") -> Device | None:
+    """What is mounted at `mount`, if it is a Rockbox player or an iPod. generic ("android" / "storage"): any other
+    device of that kind, shown as plain folders."""
     root = Path(mount)
     rb, ipc = _ci(root, ".rockbox"), _ci(root, "iPod_Control")
     if not (rb and rb.is_dir()) and not (ipc and ipc.is_dir()):
-        return None
+        if not generic:
+            return None
+        label, vol_uuid = _label_and_uuid(block)
+        d = Device(mount=str(mount), kind=generic, block=block, fstype=fstype, name=name or label)
+        d.uid = f"{generic}:" + (uid or vol_uuid or os.path.abspath(mount))
+        return d
     label, vol_uuid = _label_and_uuid(block)
     si = read_sysinfo(mount) if ipc else {}
     d = Device(mount=str(mount), kind="rockbox" if rb and rb.is_dir() else "ipod", block=block, fstype=fstype,
@@ -211,8 +231,41 @@ def probe(mount, block="", fstype="") -> Device | None:
     return d
 
 
+def _mtp_name(host: str) -> str:
+    """'SAMSUNG_Android_RF8N1234' / 'Google_Pixel_7_2A1B...' -> 'SAMSUNG Android' / 'Google Pixel 7'."""
+    parts = host.replace("%20", " ").split("_")
+    if len(parts) > 1 and re.fullmatch(r"[0-9A-Fa-f]{6,}|[A-Z0-9]{8,}", parts[-1]):
+        parts = parts[:-1]
+    return " ".join(parts) or host
+
+
+def mtp_devices():
+    """Phones and tablets connected over MTP: [(storage folder, name, uid)], one per storage (internal, SD card).
+    GNOME / most desktops mount them through gvfs under /run/user/<uid>/gvfs; jmtpfs & co. are FUSE mounts."""
+    out = []
+    gvfs = Path(f"/run/user/{os.getuid()}/gvfs") if hasattr(os, "getuid") else None
+    try:
+        hosts = [h for h in gvfs.iterdir() if h.name.startswith("mtp:")] if gvfs and gvfs.is_dir() else []
+    except OSError:
+        hosts = []
+    for h in hosts:
+        host = h.name.partition("host=")[2] or h.name[4:]
+        try:
+            storages = sorted(s for s in h.iterdir() if s.is_dir())
+        except OSError:
+            continue
+        for st in storages:
+            name = _mtp_name(host) + (f" ({st.name})" if len(storages) > 1 else "")
+            out.append((str(st), name, f"{host}/{st.name}"))
+    for _b, m, t in mounts():
+        if t in MTP_FS:
+            out.append((m, os.path.basename(m.rstrip("/")) or "Android device", m))
+    return out
+
+
 def find(extra=()) -> list:
-    """Every connected Rockbox player and iPod. extra: more folders to look at (HIVEFI_DEVICE_DIRS adds more)."""
+    """Every connected Rockbox player, iPod, Android device (MTP) and other USB player or drive. extra: more folders
+    to look at (HIVEFI_DEVICE_DIRS adds more)."""
     seen, out = set(), []
     cands = [(b, m, t) for b, m, t in mounts() if t in FS_TYPES and m != "/" and not m.startswith(("/boot", "/snap"))]
     env = [p for p in os.environ.get("HIVEFI_DEVICE_DIRS", "").split(os.pathsep) if p]
@@ -222,7 +275,16 @@ def find(extra=()) -> list:
         if key in seen or not os.path.isdir(m):
             continue
         seen.add(key)
-        d = probe(m, block, t)
+        removable = t in FS_TYPES and m.startswith(REMOVABLE_ROOTS)
+        d = probe(m, block, t, generic="storage" if removable or not t else None)
+        if d:
+            out.append(d)
+    for m, name, uid in mtp_devices():
+        key = os.path.realpath(m)
+        if key in seen:
+            continue
+        seen.add(key)
+        d = probe(m, "", "mtp", generic="android", name=name, uid=uid)
         if d:
             out.append(d)
     return out
@@ -248,6 +310,8 @@ def _run(cmd, timeout=8):
 def battery(dev: Device) -> str:
     """The device's charge if the system can see it (upower or a power_supply in sysfs), else ''. A classic iPod in
     disk mode usually does not report it; Rockbox never does over USB."""
+    if dev.kind == "storage":
+        return ""
     words = ("ipod", "apple", "rockbox", (dev.model or "").lower().split(" ")[0] or "ipod")
     base = Path("/sys/class/power_supply")
     try:
@@ -285,6 +349,10 @@ def eject(dev: Device) -> tuple[bool, str]:
             return False, out.strip()
         _run(["udisksctl", "power-off", "-b", dev.block], 30)
         return True, "You can disconnect the device now."
+    gv = re.search(r"/gvfs/mtp:host=([^/]+)", dev.mount)
+    if gv and shutil.which("gio"):                       # an MTP phone: unmount its gvfs location
+        code, out = _run(["gio", "mount", "-u", f"mtp://{gv.group(1)}/"], 30)
+        return (code == 0), ("You can disconnect the device now." if code == 0 else out.strip())
     if shutil.which("gio"):
         code, out = _run(["gio", "mount", "-e", dev.mount], 30)
         return (code == 0), ("You can disconnect the device now." if code == 0 else out.strip())
@@ -298,7 +366,13 @@ def default_profile(kind) -> dict:
     return {"what": "all", "artists": [], "albums": [], "genres": [], "playlists": [],
             "fmt": IPOD_DEFAULT_FMT if kind == "ipod" else None, "convert": "needed", "remove": False,
             "music_dir": "Music", "pattern": organizer.DEFAULT_PATTERN, "server": False, "playlists_too": True,
-            "import_plays": True}
+            "import_plays": True, "synced_full": ""}
+
+
+def full_pattern(profile) -> str:
+    """Where a track goes on a plain-files device: the music folder plus the naming pattern."""
+    md = (profile.get("music_dir") or "").strip("/")
+    return (f"{md}/" if md else "") + (profile.get("pattern") or organizer.DEFAULT_PATTERN)
 
 
 def clean_profile(raw, kind) -> dict:
@@ -317,6 +391,8 @@ def clean_profile(raw, kind) -> dict:
             p[k] = v if v in ("all", "selected") else "all"
         elif k in ("remove", "server", "playlists_too", "import_plays"):
             p[k] = bool(v)
+        elif k == "synced_full":
+            p[k] = str(v or "")
         elif k in ("music_dir", "pattern"):
             p[k] = str(v).strip().strip("/") if k == "music_dir" else (str(v) or organizer.DEFAULT_PATTERN)
     if kind == "ipod" and p["fmt"] is None:
@@ -339,6 +415,8 @@ def lib_key(t):
 def usable(t, profile) -> bool:
     if t.get("source") == "local":
         return bool(t.get("path"))
+    if t.get("source") == "sftp":                        # the files themselves, over SSH
+        return bool(t.get("rpath"))
     return bool(profile.get("server") and t.get("source") == "remote" and t.get("remote_id"))
 
 
@@ -393,6 +471,8 @@ class SyncPlan:
     bytes_add: int = 0
     bytes_free: int = 0                              # what removing frees
     missing: int = 0                                 # source files gone from this computer
+    moved: int = 0                                   # already there under the old naming: renamed
+    dupes: int = 0                                   # of `remove`: copies of music that was already on the device
     extra: object = None                             # backend's own plan
 
     @property
@@ -561,19 +641,22 @@ class RockboxLibrary(DeviceLibrary):
         Path(ref).unlink(missing_ok=True)
 
     def _options(self, profile, remove=False) -> devicesync.Options:
-        md = profile.get("music_dir", "Music").strip("/")
-        return devicesync.Options(dest=self.dev.mount, pattern=(f"{md}/" if md else "") + profile["pattern"],
+        # the naming the last sync used (files from before that was recorded: the default naming)
+        old = profile.get("synced_full") or f"Music/{organizer.DEFAULT_PATTERN}"
+        return devicesync.Options(dest=self.dev.mount, pattern=full_pattern(profile), old_pattern=old,
                                   fmt=profile["fmt"] if profile["convert"] != "needed" else None,
-                                  convert=profile["convert"], delete_extra=remove)
+                                  convert=profile["convert"], delete_extra=remove, recopy=bool(profile.get("recopy")))
 
     def plan_sync(self, tracks, playlists, profile) -> SyncPlan:
         o = self._options(profile, profile["remove"])
-        dp = devicesync.plan(tracks, o)
+        dp = devicesync.plan(tracks, o, existing=self.tracks)
         by_rel = {t["ref"]: t for t in self.tracks}
         sp = SyncPlan(playlists=playlists, missing=dp.missing_files, extra=(dp, o))
         for it in dp.items:
             if it.action == "skip":
                 sp.keep += 1
+            elif it.action == "move":
+                sp.moved += 1
             elif (Path(self.dev.mount) / it.rel).exists():
                 sp.replace.append(it.track)
             else:
@@ -582,6 +665,7 @@ class RockboxLibrary(DeviceLibrary):
         sp.remove = [by_rel.get(r) or {"ref": r, "title": Path(r).stem, "path": str(Path(self.dev.mount) / r), "size": 0}
                      for r in dp.extra]
         sp.bytes_free = sum(int(t.get("size") or 0) for t in sp.remove)
+        sp.dupes = len(dp.dupes)
         return sp
 
     def run_sync(self, sp: SyncPlan, api=None, progress=None, cancelled=lambda: False) -> dict:
@@ -603,6 +687,7 @@ class RockboxLibrary(DeviceLibrary):
             except OSError:
                 pass
         return dict(added=st["copied"] + st["converted"] + st["downloaded"], kept=st["skipped"], removed=st["deleted"],
+                    moved=st.get("moved", 0),
                     playlists=st["playlists"], errors=st["errors"], cancelled=st["cancelled"])
 
     def send(self, tracks, profile, api=None, progress=None, cancelled=lambda: False) -> dict:
@@ -729,7 +814,8 @@ class IpodLibrary(DeviceLibrary):
             m = man["tracks"].get(k)
             if m and m.get("ipod_path") in on_dev:
                 cur = os.stat(t["path"]) if t.get("source") == "local" else None
-                if cur and (cur.st_size != m.get("size") or abs(cur.st_mtime - (m.get("mtime") or 0)) > 1):
+                if profile.get("recopy") or (cur and (cur.st_size != m.get("size")
+                                                      or abs(cur.st_mtime - (m.get("mtime") or 0)) > 1)):
                     sp.replace.append(t)
                 else:
                     sp.keep += 1
@@ -922,20 +1008,21 @@ def C_addr(ptr) -> int:
 
 
 def open_library(dev: Device) -> DeviceLibrary:
-    return RockboxLibrary(dev) if dev.kind == "rockbox" else IpodLibrary(dev)
+    return IpodLibrary(dev) if dev.kind == "ipod" else RockboxLibrary(dev)
 
 
 def summary(dev: Device, lib: DeviceLibrary | None = None, battery=None) -> list:
     """[(label, value)] for the device's summary page, in order."""
     total, used, free = storage(dev.mount)
     from .stats import fmt_size
-    rows = [("Type", dev.kind_label + (" (Apple firmware also installed)" if dev.kind == "rockbox" and dev.apple_fw else "")),
-            ("Model", dev.model or "Unknown")]
+    rows = [("Type", dev.kind_label + (" (Apple firmware also installed)" if dev.kind == "rockbox" and dev.apple_fw else ""))]
+    if dev.model or dev.kind in ("rockbox", "ipod"):
+        rows.append(("Model", dev.model or "Unknown"))
     if dev.kind == "rockbox":
         rows.append(("Rockbox version", dev.rockbox.get("Version", "Unknown")))
         if dev.firmware:
             rows.append(("Apple firmware", dev.firmware))
-    else:
+    elif dev.kind == "ipod":
         rows.append(("Firmware", dev.firmware or "Unknown"))
     if dev.serial:
         rows.append(("Serial number", dev.serial))
@@ -943,7 +1030,8 @@ def summary(dev: Device, lib: DeviceLibrary | None = None, battery=None) -> list
         rows.append(("Model number", str(dev.sysinfo["ModelNumStr"])))
     rows.append(("Capacity", f"{fmt_size(total)} ({fmt_size(free)} free)"))
     batt = battery if battery is not None else globals()["battery"](dev)    # (asked in the background by the window)
-    rows.append(("Battery", batt or "Not reported by the device while connected"))
+    if dev.kind != "storage":
+        rows.append(("Battery", batt or "Not reported by the device while connected"))
     if lib is not None and lib.tracks:
         rows.append(("Music", f"{len(lib.tracks)} tracks, {fmt_size(lib.music_bytes)}"))
     rows.append(("Mounted at", dev.mount + (f"  ({dev.block}, {dev.fstype})" if dev.block else "")))

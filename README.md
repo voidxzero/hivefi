@@ -118,11 +118,37 @@ Edit → Preferences → Navidrome.
 
 Also: **Last.fm** and **ListenBrainz** scrobbling, podcasts, internet radio and desktop notifications.
 
-## iPod and Rockbox
+## Music on a server over SSH / SFTP
+
+Preferences → SSH / SFTP adds a server you can log in to with SSH (the same login SFTP uses): its host, user, the
+music folder, and a password or key (your `~/.ssh/config`, keys and agent are used as in a terminal). Hivefi then
+reads the files themselves, with no music server in between: the folders (Sources → the server → Folders), the tags
+and the covers (embedded ones and `cover.jpg` / `folder.jpg`), as their own library that can be switched off under
+View → Libraries like any other.
+
+- **Scanning:** one `find` lists the music; the tags come from the start and the end of each new or changed file only
+  (plus whatever a format says is further in: a big ID3 tag, FLAC pictures, an MP4 index), fetched in batches over a
+  single connection. Later scans read only what changed.
+- **Playing:** streamed over SSH through a small local bridge, with seeking.
+- **Syncing to a device:** the original files are fetched and copied, converted first when the device profile asks
+  for it, like local music.
+
+It uses the system's OpenSSH client and shares one connection per server. The server needs an SSH login with a shell
+(find, stat, head, tail: any Linux, BSD or NAS has them); an SFTP-only account can't be read.
+
+## iPods, Rockbox, Android and other players
 
 Tools → Devices (Ctrl+Shift+D) or the Send to Device item on a track's right-click menu. Players are found as soon as
 they are mounted, and the Devices window opens on a player when it is plugged in (Preferences → General turns that
-off). Reading, syncing and copying run in the background: the window is greyed out with a progress bar showing how
+off). Besides iPods and Rockbox players, Android phones and tablets (MTP, as the desktop mounts them) and any other
+USB player or drive show up too. Everything that is not an iPod with Apple's firmware gets a **Files** tab: the
+device's folders as a tree, to arrange as you like: new folders, rename in place (F2), delete, move by dragging or Cut
+/ Paste, copy files in (Add Files, dragging them from a file manager, or dragging tracks from the library onto a folder)
+and Copy to Computer. Moves and renames keep the record of what a sync put there, so a later sync still knows its own
+files. On those devices the Sync tab also chooses the **file names** (a preset or your own pattern, with a preview);
+changing it renames what an earlier sync put there instead of sending it again. Music that is already on the device
+in your own folders is recognised by its tags and not copied a second time, and server tracks are converted like
+local ones (a file whose contents don't match its extension, from an older sync, is made again). Reading, syncing and copying run in the background: the window is greyed out with a progress bar showing how
 many tracks are done, the transfer speed and the time left, and a file being converted shows its own progress.
 
 - **Summary:** model, firmware or Rockbox version, serial number, capacity with a music / other / free bar, and the

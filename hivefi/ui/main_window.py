@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QDockWidget, QFile
                              QSplitter, QStackedWidget, QStatusBar, QStyle, QSystemTrayIcon, QTableView, QToolBar,
                              QSizePolicy, QTabWidget, QTreeWidget, QTreeWidgetItem, QToolButton, QVBoxLayout, QHBoxLayout, QWidget)
 
-from .. import art, scanner, sync
+from .. import art, scanner, sftp, sync
 from . import icons
 from ..config import Config, data_dir
 from ..db import Database
@@ -361,10 +361,18 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
     def _rebuild_api(self):
         c = self.cfg
         self.api = Subsonic(c.server_url, c.username, c.password) if c.server_enabled else None
+        sftp.configure(c.sftp_servers)
+
+    def _sftp_servers(self, enabled=True):
+        """The SSH / SFTP servers set up in Preferences (only those switched on, by default)."""
+        out = [sftp.Server.from_dict(d) for d in self.cfg.sftp_servers if d.get("id") and d.get("host")]
+        return [s for s in out if not enabled or self.cfg.lib_enabled(s.lib_key)]
 
     def _resolve(self, t):
         if t["source"] == "local":
             return QUrl.fromLocalFile(t["path"])
+        if t["source"] == "sftp":                               # streamed over SSH through a local bridge
+            return QUrl(sftp.Bridge.get().url(t))
         if t["source"] == "radio":
             return QUrl(t["url"])
         if t["source"] == "podcast":
@@ -767,6 +775,15 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
                     if not on:
                         child.setForeground(0, self.palette().placeholderText())
                     self._items[("remote", fid)] = child
+        for s in self._sftp_servers(enabled=False):           # music on servers over SSH / SFTP
+            on = self.cfg.lib_enabled(s.lib_key)
+            it = item(lib, s.title if on else f"{s.title} (off)", ("sftp", s.id))
+            if not on:
+                it.setForeground(0, self.palette().placeholderText())
+            it.setToolTip(0, f"{s.user + '@' if s.user else ''}{s.host}:{s.root} (SSH)")
+            self._items[("sftp", s.id)] = it
+            if on:
+                self._add_folder_node(it, "sftp", s.id, "", "Folders", None)
         for src, parent in (("local", self._items[("local", None)]),
                             ("remote", self._items.get(("remote", None)))):
             if parent is not None:
@@ -1011,12 +1028,14 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         if src in cache and cache[src][0] == key:
             return cache[src][1]
         tracks = self._tracks(src)
-        entries = (folders.remote_entries(tracks) if src == "remote"
+        entries = (folders.remote_entries(tracks) if src in ("remote", "sftp")
                    else folders.local_entries(tracks, self.cfg.library_dirs))
         cache[src] = (key, folders.FolderIndex(entries))
         return cache[src][1]
 
     def _folder_root_name(self, src, root):
+        if src == "sftp":
+            return next((s.title for s in self._sftp_servers(enabled=False) if s.id == root), root)
         if src == "remote":
             return self.cfg.server_folder_names.get(root) or "Navidrome"
         return root.replace(str(Path.home()), "~", 1)
@@ -1098,6 +1117,7 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
             src, root, prefix = arg
             tracks = self._folder_index(src).tracks(root, prefix)
         elif kind in ("local", "remote"): tracks = self._tracks(kind)
+        elif kind == "sftp": tracks = [t for t in self._tracks("sftp") if arg is None or t.get("folder_id") == arg]
         elif kind == "queue": tracks = list(self.player.queue)
         elif kind == "smart": tracks = smart.evaluate(self._tracks(), self._smart_spec(arg))
         else: tracks = self._playlist_tracks(arg)
@@ -1550,7 +1570,7 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
             cm.addAction("Set Cover from Image…", lambda: self._set_cover(local))
             cm.addAction("Find Online…", lambda: self._find_covers_online(local, only_missing=False))
             cm.addAction("Remove Embedded Cover", lambda: self._set_cover(local, remove=True))
-        if self._devices and any(t["source"] in ("local", "remote") for t in sel):
+        if self._devices and any(t["source"] in ("local", "remote", "sftp") for t in sel):
             dm = m.addMenu("Send to Device")
             for d in self._devices:
                 dm.addAction(d.title, lambda uid=d.uid: self._send_to_device(uid, sel))
@@ -1822,6 +1842,9 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
                 a = m.addAction(f"    {name}  (Navidrome)"); a.setCheckable(True); a.setChecked(self.cfg.lib_enabled(key))
                 a.setEnabled(self.cfg.server_enabled)
                 a.toggled.connect(lambda on, k=key: self.set_library_enabled(k, on))
+        for s in self._sftp_servers(enabled=False):
+            a = m.addAction(f"{s.title}  (SSH)"); a.setCheckable(True); a.setChecked(self.cfg.lib_enabled(s.lib_key))
+            a.toggled.connect(lambda on, k=s.lib_key: self.set_library_enabled(k, on))
         for folder in self.cfg.library_dirs:
             a = m.addAction(folder); a.setCheckable(True); a.setChecked(self.cfg.lib_enabled(folder))
             a.toggled.connect(lambda on, f=folder: self.set_library_enabled(f, on))
@@ -1833,6 +1856,8 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
 
     def _local_only(self):
         self.cfg.set_lib_enabled(Config.NAVIDROME, False)
+        for sv in self._sftp_servers(enabled=False):
+            self.cfg.set_lib_enabled(sv.lib_key, False)
         for d in self.cfg.library_dirs: self.cfg.set_lib_enabled(d, True)
         self._library_toggled(Config.NAVIDROME, False)
 
@@ -1852,6 +1877,8 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         self._after_library_change()
         if key == Config.NAVIDROME and on and self.api:
             self.sync_now(silent=True)            # catch up on whatever changed while it was off
+        if key.startswith("sftp:") and on:
+            self.scan_servers()
         elif key != Config.NAVIDROME and not server_part and on:
             self.scan_library(quiet=True)         # pick up files added while the folder was off
         state = "on" if on else "off"
@@ -2040,9 +2067,10 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
             win = self._devices_win
             if announce and new and not getattr(self, "_closing", False):
                 self.statusBar().showMessage(f"{new[0].title} ({new[0].kind_label}) connected", 10000)
-                if self.cfg.device_popup:
+                players = [d for d in new if d.player]          # not every USB stick: only what looks like a player
+                if self.cfg.device_popup and players:
                     win = self.open_devices()
-                    win.refresh_devices(select_uid=new[0].uid)
+                    win.refresh_devices(select_uid=players[0].uid)
                     return
             if win is not None and win.isVisible() and not win._busy and (new or len(old) != len(devs)):
                 win.refresh_devices()
@@ -2620,6 +2648,8 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         w.start()
 
     def _startup(self):
+        if self.cfg.sftp_servers and not self.cfg.library_dirs:
+            self.scan_servers()
         if self.cfg.library_dirs and not self.db.all_tracks("local"):
             self.scan_library()
         elif self.cfg.library_dirs:
@@ -2676,11 +2706,42 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         if d and d not in self.cfg.library_dirs:
             self.cfg.library_dirs.append(d); self.cfg.save(); self.scan_library()
 
+    def scan_servers(self, quiet=True):
+        """Bring the SSH / SFTP libraries up to date (one after another, in the background)."""
+        servers = self._sftp_servers()
+        if not servers or (getattr(self, "_sftp_worker", None) and self._sftp_worker.isRunning()):
+            return
+        db = self.db
+
+        def job(prog):
+            changed, errors = 0, []
+            for s in servers:
+                try:
+                    a, r = sftp.scan(db, s, prog, lambda: self._closing)
+                    changed += a + r
+                except Exception as e:  # noqa: BLE001 - one server down must not stop the others
+                    errors.append(str(e))
+            return changed, errors
+        w = Worker(job, self)
+        w.progress.connect(lambda m: self.sync_lbl.setText("⇅ " + m))
+
+        def done(r):
+            changed, errors = r
+            self.sync_lbl.setText("⇅ " + (f"Server music: {changed} change(s)" if not errors else errors[0]))
+            if errors and not quiet:
+                QMessageBox.warning(self, "SSH / SFTP", "\n".join(errors))
+            if changed:
+                self.load_source(keep=True); self.refresh_playlists()
+        w.done.connect(done)
+        w.failed.connect(lambda e: self.sync_lbl.setText(f"⇅ {e}"))
+        self._sftp_worker = w; self._run(w)
+
     def scan_library(self, quiet=False):
         if self._scan_worker and self._scan_worker.isRunning(): return
+        self.scan_servers(quiet)
         dirs = list(self.cfg.library_dirs)
         if not dirs:
-            if not quiet: self.open_settings()
+            if not quiet and not self.cfg.sftp_servers: self.open_settings()
             return
         db = self.db
         skip = list(self.cfg.disabled_dirs)

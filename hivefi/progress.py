@@ -115,5 +115,8 @@ def copy_file(src, dst, progress=None, text="", done=None, total=None, chunk=1 <
                 break
             fo.write(b)
             report(progress, text, done, total, len(b))
-    shutil.copystat(src, dst)
+    try:
+        shutil.copystat(src, dst)
+    except OSError:                               # MTP (a phone) and some FUSE file systems can't set times
+        pass
     return os.path.getsize(dst)
