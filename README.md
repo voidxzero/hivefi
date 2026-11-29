@@ -126,9 +126,11 @@ reads the files themselves, with no music server in between: the folders (Source
 and the covers (embedded ones and `cover.jpg` / `folder.jpg`), as their own library that can be switched off under
 View → Libraries like any other.
 
-- **Scanning:** one `find` lists the music; the tags come from the start and the end of each new or changed file only
-  (plus whatever a format says is further in: a big ID3 tag, FLAC pictures, an MP4 index), fetched in batches over a
-  single connection. Later scans read only what changed.
+- **Scanning:** one `find` lists the music. When the server has python3 (almost every Linux server or NAS), a small
+  reader runs there and sends only the bytes that hold each file's tags, leaving embedded pictures behind (they are
+  fetched when a cover is first shown): a few tens of kB per file. Without python3 the start and the end of each file
+  are read instead. Batches travel a few at a time over one connection and are parsed in parallel; later scans read
+  only what changed.
 - **Playing:** streamed over SSH through a small local bridge, with seeking.
 - **Syncing to a device:** the original files are fetched and copied, converted first when the device profile asks
   for it, like local music.

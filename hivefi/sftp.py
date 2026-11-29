@@ -36,6 +36,7 @@ IMAGE_NAMES = ("cover", "folder", "front", "album", "albumart", "albumartsmall")
 HEAD, TAIL = 128 * 1024, 64 * 1024          # read first; the rest only when a format says its tags go further
 MAX_RANGE = 24 * 1024 * 1024                # never fetch more than this for tags (a huge embedded picture)
 BATCH = 120
+PARALLEL = 3                                # batches on the way at once (over the one shared connection)
 SOURCE = "sftp"
 
 
@@ -232,6 +233,44 @@ def read_ranges(s: Server, wanted: list, timeout=600) -> dict:
     return out
 
 
+def has_python(s: Server) -> bool:
+    """Can the server run the tag reader (python3)? Then only the tag bytes are sent, without the pictures."""
+    try:
+        return b"yes" in run(s, "command -v python3 >/dev/null 2>&1 && echo yes || echo no", timeout=30)
+    except SSHError:
+        return False
+
+
+def read_tags_remote(s: Server, paths: list, timeout=600) -> dict:
+    """The server picks the tag bytes of each file itself (see sftp_remote): {path: (size, [(offset, bytes)], picture
+    (offset, length) or None)}. A fraction of what reading the start and the end sends: no embedded pictures."""
+    from .sftp_remote import SCRIPT
+    paths = [p for p in paths if "\n" not in p]
+    if not paths:
+        return {}
+    data = run(s, f"cd -- {q(s.root)} && python3 -c {q(SCRIPT)}",
+               input_bytes=("\n".join(paths) + "\n").encode("utf-8", errors="surrogateescape"), timeout=timeout)
+    out, pos = {}, 0
+    for path in paths:
+        size, have, pic = -1, [], None
+        while True:
+            end = data.index(b"\n", pos)
+            h = data[pos:end].split(); pos = end + 1
+            if h[0] == b"#HF":
+                size = int(h[1])
+            elif h[0] == b"#P":
+                pic = (int(h[1]), int(h[2]))
+            elif h[0] == b"#R":
+                off, n = int(h[1]), int(h[2])
+                have.append((off, data[pos:pos + n])); pos += n
+            elif h[0] == b"#E":
+                break
+            else:
+                raise SSHError("unexpected reply while reading tags")
+        out[path] = (size, have, pic)
+    return out
+
+
 def fetch(s: Server, path: str, out, progress=None, cancelled=lambda: False):
     """Copy one whole file from the server to `out` (progress(bytes) as it arrives)."""
     cmd, env = ssh_command(s, f"cd -- {q(s.root)} && cat -- {q(path)}")
@@ -327,8 +366,58 @@ def _sparse(dirpath: Path, name: str, size: int, have) -> Path:
     return p
 
 
+def _fetch_batch(s: Server, batch, remote: bool) -> dict:
+    """{path: (size, ranges, picture or None)} for a batch of (path, size, mtime)."""
+    if remote:
+        return read_tags_remote(s, [p for p, _n, _m in batch])
+    first = read_ranges(s, [(p, [(0, HEAD)] + ([(n - TAIL, TAIL)] if n > HEAD + TAIL else [])) for p, n, _m in batch])
+    for _round in range(3):                              # e.g. ID3 first, then the FLAC blocks after it
+        again = []
+        for p, _n, _m in batch:
+            size, have = first.get(p, (-1, []))
+            if size > 0 and have:
+                more = _more_needed(size, have)
+                if more:
+                    again.append((p, more))
+        if not again:
+            break
+        group, budget = [], 0                            # (big pictures: at most ~64 MB in memory at once)
+        for item in again + [None]:
+            want = sum(n for _o, n in item[1]) if item else 0
+            if item is None or (group and budget + want > 64 * 1024 * 1024):
+                for p, (size, have) in read_ranges(s, group).items():
+                    first[p] = (size, first[p][1] + have)
+                group, budget = [], 0
+            if item is not None:
+                group.append(item); budget += want
+    return {p: (size, have, None) for p, (size, have) in first.items()}
+
+
+def _parser():
+    """Worker processes for the tag parsing (mutagen is pure Python: threads would only fight the window for it)."""
+    try:
+        from concurrent.futures import ProcessPoolExecutor
+        return ProcessPoolExecutor(max_workers=max(1, min(6, (os.cpu_count() or 2) - 1)))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _parse(parser, paths):
+    from . import scanner
+    if parser is not None and len(paths) >= 16:
+        try:
+            return list(parser.map(scanner.read_tags, paths, chunksize=16))
+        except Exception:  # noqa: BLE001 - a broken pool: parse here
+            pass
+    return [scanner.read_tags(p) for p in paths]
+
+
 def scan(db, s: Server, progress=None, cancelled=lambda: False) -> tuple[int, int]:
-    """Bring the library's copy of one server up to date. Returns (added or updated, removed)."""
+    """Bring the library's copy of one server up to date. Returns (added or updated, removed).
+
+    Batches are fetched a few at a time over the shared connection while the ones that arrived are read, so the
+    network, the server and the tag parsing overlap."""
+    from concurrent.futures import ThreadPoolExecutor
     from . import art, scanner
     report = progress or (lambda _m: None)
     report(f"{s.title}: listing the music…")
@@ -341,63 +430,70 @@ def scan(db, s: Server, progress=None, cancelled=lambda: False) -> tuple[int, in
     others = [r["key"] for r in db.conn.execute(
         "SELECT key FROM tracks WHERE source=? AND key NOT LIKE ?", (SOURCE, prefix + "%"))]
     todo = [(p, n, m) for p, n, m in audio if existing.get(prefix + p) != (m, n)]
+    remote = bool(todo) and has_python(s)
+    size_of_batch = 400 if remote else BATCH
+    batches = [todo[i:i + size_of_batch] for i in range(0, len(todo), size_of_batch)]
+    pics = _load_pics(s)
     db.begin_pass()
     db.touch(others + [prefix + p for p, n, m in audio if existing.get(prefix + p) == (m, n)])
-    done = 0
+    done, parser = 0, None
     try:
-        with tempfile.TemporaryDirectory(prefix="hivefi-sftp-") as tmpd:
+        parser = _parser() if len(todo) >= 64 else None
+        with tempfile.TemporaryDirectory(prefix="hivefi-sftp-") as tmpd, \
+                ThreadPoolExecutor(max_workers=PARALLEL) as pool:
             tmp = Path(tmpd)
-            for i in range(0, len(todo), BATCH):
+            pending = [pool.submit(_fetch_batch, s, b, remote) for b in batches[:PARALLEL]]
+            nxt = len(pending)
+            for bi, batch in enumerate(batches):
                 if cancelled():
+                    for f in pending:
+                        f.cancel()
                     db.abort_pass(); return done, 0
-                batch = todo[i:i + BATCH]
-                report(f"{s.title}: reading tags {i + 1}–{i + len(batch)} of {len(todo)}")
-                first = read_ranges(s, [(p, [(0, HEAD)] + ([(n - TAIL, TAIL)] if n > HEAD + TAIL else []))
-                                        for p, n, m in batch])
-                for _round in range(3):                  # e.g. ID3 first, then the FLAC blocks after it
-                    again = []
-                    for p, n, m in batch:
-                        size, have = first.get(p, (-1, []))
-                        if size > 0 and have:
-                            more = _more_needed(size, have)
-                            if more:
-                                again.append((p, more))
-                    if not again:
-                        break
-                    group, budget = [], 0                # (big pictures: at most ~64 MB in memory at once)
-                    for item in again + [None]:
-                        want = sum(n for _o, n in item[1]) if item else 0
-                        if item is None or (group and budget + want > 64 * 1024 * 1024):
-                            for p, (size, have) in read_ranges(s, group).items():
-                                first[p] = (size, first[p][1] + have)
-                            group, budget = [], 0
-                        if item is not None:
-                            group.append(item); budget += want
-                for p, n, m in batch:
-                    size, have = first.get(p, (-1, []))
+                report(f"{s.title}: reading tags {done + 1}–{done + len(batch)} of {len(todo)}")
+                got = pending[bi].result()
+                if nxt < len(batches):                   # keep a few batches on the way
+                    pending.append(pool.submit(_fetch_batch, s, batches[nxt], remote)); nxt += 1
+                ready = []                               # each in a folder of its own, under its own name (a track
+                for k, (p, n, m) in enumerate(batch):    # without tags is titled by it)
+                    size, have, pic = got.get(p, (-1, [], None))
                     if size < 0:
                         continue
-                    name = os.path.basename(p).replace("/", "_") or "track"
-                    f = _sparse(tmp, name, size, have)       # its own name: a track without tags is titled by it
-                    tags = scanner.read_tags(str(f)) or dict(title=Path(p).stem, artist="Unknown Artist",
-                                                             album_artist="Unknown Artist", album="Unknown Album")
+                    d = tmp / str(k); d.mkdir(exist_ok=True)
+                    ready.append((p, m, size, pic, _sparse(d, os.path.basename(p) or "track", size, have)))
+                parsed = _parse(parser, [str(r[4]) for r in ready])
+                for (p, m, size, pic, f), tags in zip(ready, parsed):
+                    tags = tags or dict(title=Path(p).stem, artist="Unknown Artist",
+                                        album_artist="Unknown Artist", album="Unknown Album")
                     fields = {k: v for k, v in tags.items() if k in _COLS}
                     fields.update(size=size, mtime=m, suffix=os.path.splitext(p)[1].lstrip(".").lower(), rpath=p,
                                   folder_id=s.id)
                     db.upsert_track(prefix + p, SOURCE, path=None, **fields)
-                    try:
-                        pic = art._embedded(str(f))
-                        if pic:
-                            art_path(prefix + p).write_bytes(pic)
-                    except Exception:  # noqa: BLE001 - a cover is a nicety
-                        pass
+                    if pic:
+                        pics[p] = list(pic)                  # the cover is fetched when it is first shown
+                        art_path(prefix + p).unlink(missing_ok=True)
+                    elif not remote:
+                        pics.pop(p, None)
+                        try:
+                            data = art._embedded(str(f))
+                            if data:
+                                art_path(prefix + p).write_bytes(data)
+                        except Exception:  # noqa: BLE001 - a cover is a nicety
+                            pass
+                    else:
+                        pics.pop(p, None)
                     f.unlink(missing_ok=True)
                     done += 1
                 db.commit()
+                report(f"{s.title}: read {done} of {len(todo)}")
         removed = db.end_pass(SOURCE)
     except Exception:
         db.abort_pass()
         raise
+    finally:
+        if parser is not None:
+            parser.shutdown(wait=False, cancel_futures=True)
+    still = {p for p, _n, _m in audio}
+    _save_pics(s, {p: v for p, v in pics.items() if p in still})
     return done, removed
 
 
@@ -438,8 +534,30 @@ def _save_covers(s: Server, files):
         pass
 
 
+def _pics_file(s: Server) -> Path:
+    return cache_dir() / f"sftp-pictures-{s.id}.json"
+
+
+def _load_pics(s: Server) -> dict:
+    try:
+        return dict(json.loads(_pics_file(s).read_text()))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_pics(s: Server, pics: dict):
+    try:
+        _pics_file(s).write_text(json.dumps(pics))
+    except OSError:
+        pass
+
+
+_pics_cache: dict = {}
+
+
 def get_art(t: dict) -> bytes | None:
-    """The cover of a server track: its embedded picture (saved while scanning) or its folder's picture file."""
+    """The cover of a server track: its embedded picture (fetched from where the scan found it, the first time it is
+    shown) or its folder's picture file."""
     key = t.get("key") or ""
     p = art_path(key)
     if p.exists():
@@ -447,6 +565,24 @@ def get_art(t: dict) -> bytes | None:
     s = SERVERS.get(str(t.get("folder_id") or ""))
     if s is None:
         return None
+    f = _pics_file(s)
+    try:
+        stamp = f.stat().st_mtime
+    except OSError:
+        stamp = None
+    if _pics_cache.get(s.id, (None,))[0] != stamp:
+        _pics_cache[s.id] = (stamp, _load_pics(s))
+    where = _pics_cache[s.id][1].get(t.get("rpath") or "")
+    if where:
+        off, n = where
+        try:
+            data = run(s, f"cd -- {q(s.root)} && tail -c +{int(off) + 1} -- {q(t['rpath'])} | head -c {int(n)}",
+                       timeout=60)
+        except SSHError:
+            data = b""
+        if data:
+            p.write_bytes(data)
+            return data
     try:
         covers = json.loads(_covers_file(s).read_text())
     except (OSError, ValueError):

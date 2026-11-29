@@ -77,8 +77,21 @@ def test_connection_report_and_errors(server):
         sftp.test(sftp.Server(**{**server.__dict__, "port": 1}))
 
 
-def test_scan_reads_the_same_tags_as_a_local_read(server, tmp_path):
+@pytest.mark.parametrize("on_server", [True, False], ids=["python-on-server", "head-and-tail"])
+def test_scan_reads_the_same_tags_as_a_local_read(server, tmp_path, monkeypatch, on_server):
+    """With python3 on the server only the tag bytes travel (pictures are left there and fetched when shown);
+    without it the start and end of each file are read. Both must give what reading the file here gives."""
+    from hivefi import art
     from hivefi.db import Database
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    if not on_server:
+        monkeypatch.setattr(sftp, "has_python", lambda s: False)
+    sent = []
+    real_remote, real_ranges = sftp.read_tags_remote, sftp.read_ranges
+    monkeypatch.setattr(sftp, "read_tags_remote", lambda *a, **k: (lambda r: (sent.append(sum(
+        len(b) for _s, h, _p in r.values() for _o, b in h)), r)[1])(real_remote(*a, **k)))
+    monkeypatch.setattr(sftp, "read_ranges", lambda *a, **k: (lambda r: (sent.append(sum(
+        len(b) for _s, h in r.values() for _o, b in h)), r)[1])(real_ranges(*a, **k)))
     db = Database(tmp_path / "l.db")
     assert sftp.scan(db, server) == (4, 0)
     tracks = {t["rpath"]: t for t in db.all_tracks("sftp")}
@@ -91,7 +104,11 @@ def test_scan_reads_the_same_tags_as_a_local_read(server, tmp_path):
     assert tracks["Artist B/untagged.ogg"]["title"] == "untagged"
     # covers: embedded (the 1.4 MP cover of the MP3, past the first read) and the folder's picture
     mp3 = tracks["Artist A/Album One/01 Ünï 'Song'.mp3"]
-    assert len(sftp.get_art(mp3)) > 500_000
+    flac = tracks["Artist A/Album One/02 Flac.flac"]
+    for t in (mp3, flac):                                 # the very picture inside the file
+        assert sftp.get_art(t) == art._embedded(os.path.join(server.root, t["rpath"])) and len(sftp.get_art(t)) > 500_000
+    if on_server:                                         # the pictures stayed on the server during the scan
+        assert sum(sent) < 600_000, sum(sent)
     assert sftp.get_art(tracks["Artist B/Second (2020)/01 Moov.m4a"]).startswith(b"\xff\xd8")
     # nothing changed: nothing read again; a change, an addition and a removal are picked up
     assert sftp.scan(db, server) == (0, 0)
@@ -100,7 +117,7 @@ def test_scan_reads_the_same_tags_as_a_local_read(server, tmp_path):
     (root / "Artist B" / "untagged.ogg").unlink()
     assert sftp.scan(db, server) == (1, 1)
     assert {t["rpath"] for t in db.all_tracks("sftp")} >= {"Artist B/copy.ogg"}
-    shutil.copy(root / "Artist B" / "copy.ogg", root / "Artist B" / "untagged.ogg")
+    shutil.move(root / "Artist B" / "copy.ogg", root / "Artist B" / "untagged.ogg")      # as it was
 
 
 def test_streaming_with_ranges_and_fetching(server, tmp_path):
