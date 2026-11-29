@@ -62,15 +62,17 @@ used as a fallback (no DSP, gapless or crossfade).
 
 ![Full-screen visualizer effects](docs/screenshots/visualizers.jpg)
 
-33 effects, full screen (F8) or as a tab: MilkDrop-style feedback effects (need numpy, among them Flame Spectrum and
+33 effects in a panel, as a tab, or full screen: MilkDrop-style feedback effects (need numpy, among them Flame Spectrum and
 Morph Shapes), classic ones like bars, scope, starfield, a wireframe vortex, Tidal Wave, Color Grid and Prism Bloom,
 and analyser looks: LCD Analyzer, LED Equalizer, Spectrum Terrain (a rolling 3D landscape), Analog VU needles,
 Lissajous and Orbital Rings; and two game-like ones: Vector Rail, a wireframe rail shooter that locks on
-and fires on the beat, and Beat Highway, a three-lane road shaped by the song with blocks to collect. The visualizer panel adds spectrum, radial, spectrogram and VU meters with selectable
-palettes, and can show any of the full-screen effects too (right-click → Effects), so several visualizer panels can
-each run their own. ← / → change effect, Space cycles automatically.
+and fires on the beat, and Beat Highway, a three-lane road shaped by the song with blocks to collect. Next to them are spectrum bars, radial, spectrogram and VU meters with selectable
+palettes. The panel, the Visualizer tab and full screen are one and the same: pick a style under View → Visualizer →
+Style (or right-click → Style), and F, F8 or a double-click shows exactly that visualization over the whole screen
+(Esc, F or a double-click brings it back). Added visualizer panels each run their own style. ← / → change style,
+Space cycles through the effects automatically.
 
-**Winamp MilkDrop presets** (`.milk`) can be imported with View → Visualizer Style → Import MilkDrop Presets (or a
+**Winamp MilkDrop presets** (`.milk`) can be imported with View → Visualizer → Import Presets (or a
 whole folder of them); each one becomes an effect. **Download Preset Packs** (same menu) fetches the original
 preset collections published by the projectM project on GitHub (MilkDrop's own presets, about 4,200 projectM
 classics, En D's, Cream of the Crop) straight into your presets folder; nothing is bundled with Hivefi. MilkDrop
@@ -90,8 +92,8 @@ cannot be used.
   the playing cover behind the window. Spindle skin files import as they are.
 - **Every panel and toolbar is dockable.** The layout is locked by default; Edit Mode (Ctrl+Shift+E) lets you drag,
   float, tab and close panels, and layouts can be saved by name (View → Layouts).
-- **View → Add Panel** opens as many extra Visualizer, Now Playing, Up Next, Lyrics and Track Info panels as you like,
-  each with its own settings (three visualizers with three effects side by side); View → Remove Panel takes one away.
+- **View → Panels → Add Panel** opens as many extra Visualizer, Now Playing, Up Next, Lyrics and Track Info panels as you like,
+  each with its own settings (three visualizers with three effects side by side); View → Panels → Remove Panel takes one away.
 - Short fades when switching tabs and pages, jumping through links and opening albums (Preferences → General).
 - **Customizable player bar** (View → Customize Player Bar, or right-click it): top or bottom of the window, which
   controls show and in what order, album art and the playing song, flexible spaces, the status line on or off,
@@ -105,7 +107,7 @@ and `qss` / `qss_file`. See `data/skins/ocean.json`.
 
 ## Navidrome / Subsonic
 
-File → Preferences → Navidrome.
+Edit → Preferences → Navidrome.
 
 - **Pull:** the whole server library (streamed on demand, optional bitrate cap), ratings, stars, play counts, playlists,
   internet radio stations.
@@ -119,7 +121,9 @@ Also: **Last.fm** and **ListenBrainz** scrobbling, podcasts, internet radio and 
 ## iPod and Rockbox
 
 Tools → Devices (Ctrl+Shift+D) or the Send to Device item on a track's right-click menu. Players are found as soon as
-they are mounted.
+they are mounted, and the Devices window opens on a player when it is plugged in (Preferences → General turns that
+off). Reading, syncing and copying run in the background: the window is greyed out with a progress bar showing how
+many tracks are done, the transfer speed and the time left, and a file being converted shows its own progress.
 
 - **Summary:** model, firmware or Rockbox version, serial number, capacity with a music / other / free bar, and the
   battery level when the system can read it (most iPods in disk mode don't report it).

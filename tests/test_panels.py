@@ -585,7 +585,7 @@ def test_keyboard_shortcuts_editor(win):
     from hivefi.ui import shortcuts
     w = win
     reg = w.shortcut_actions
-    assert "Playback ▸ Play/Pause" in reg and "File ▸ Preferences…" in reg and "View ▸ Panels ▸ Edit Mode" in reg
+    assert "Playback ▸ Play/Pause" in reg and "Edit ▸ Preferences…" in reg and "View ▸ Panels ▸ Edit Mode" in reg
     assert w.shortcut_defaults["Playback ▸ Play/Pause"] == "Ctrl+Space" and w.cfg.shortcuts == {}
     # change one through the Preferences tab
     dlg = SettingsDialog(w.cfg, w)

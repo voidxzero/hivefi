@@ -1,4 +1,4 @@
-"""Full-screen visualizer: effects, beat detection, feedback warp, window controls and integration."""
+"""The visualizer: effects, beat detection, feedback warp, keys, full screen (the same widget) and integration."""
 import os
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 import random
@@ -103,115 +103,6 @@ def test_effect_names_and_families():
     assert [c.name for c in vizfx.effect_classes(with_numpy=False)] == [c.name for c in vizfx.CLASSIC]
 
 
-def test_window_controls():
-    cfg = Config()
-    from hivefi.ui.viz_fullscreen import FullscreenVisualizer
-    fs = FullscreenVisualizer(cfg); closed = []
-    fs.closed.connect(lambda: closed.append(1)); changed = []
-    fs.effectChanged.connect(changed.append)
-    fs.resize(800, 450); fs.start(); wait(150)
-    assert fs.auto and fs.cycle == 30 and fs.timer.isActive()
-    first = fs.effect.name
-    QTest.keyClick(fs, Qt.Key.Key_Right); assert fs.effect.name != first and not fs.auto and cfg.vis_full_effect == fs.effect.name
-    QTest.keyClick(fs, Qt.Key.Key_Left); assert fs.effect.name == first
-    QTest.keyClick(fs, Qt.Key.Key_Space); assert fs.auto and cfg.vis_full_effect == "auto"
-    QTest.keyClick(fs, Qt.Key.Key_Up); assert fs.cycle == 45 and cfg.vis_full_cycle == 45
-    QTest.keyClick(fs, Qt.Key.Key_Down); QTest.keyClick(fs, Qt.Key.Key_Down); assert fs.cycle == 15
-    QTest.keyClick(fs, Qt.Key.Key_O); assert not fs.overlay
-    assert fs.select("Bars") and fs.effect.name == "Bars" and not fs.auto and not fs.select("Nope")
-    assert changed
-    # automatic cycling: every effect gets a turn before any repeats
-    fs.set_auto(True, 5); seen = set()
-    for _ in range(len(fs.effects)):
-        fs._since_switch = 6; fs._tick(); seen.add(fs.effect.name)
-    assert len(seen) >= len(fs.effects) - 1
-    fs.set_track({"artist": "A", "title": "T"}); assert fs.track_text == "A – T"
-    for name in fs.names():                               # paint every effect through the real widget
-        fs.select(name); loud(fs.audio); fs.audio.feed([-20.0] * 512, {"rms": [-20, -20]}); fs.grab()
-    QTest.keyClick(fs, Qt.Key.Key_Escape); wait(50)
-    assert closed == [1] and not fs.timer.isActive()
-
-
-def test_double_click_closes_and_cursor_hides():
-    from hivefi.ui.viz_fullscreen import FullscreenVisualizer
-    fs = FullscreenVisualizer(Config()); fs.resize(400, 300); fs.start(); wait(100)
-    fs._cursor_at -= 5; fs._tick()
-    assert fs.cursor().shape() == Qt.CursorShape.BlankCursor
-    QTest.mouseMove(fs, QPoint(20, 20)); fs.mouseMoveEvent(type("E", (), {})())
-    assert fs.cursor().shape() == Qt.CursorShape.ArrowCursor
-    QTest.mouseDClick(fs, Qt.MouseButton.LeftButton); wait(50)
-    assert not fs.isVisible()
-
-
-def test_integration_with_the_window(win):
-    w = win
-    fs = w.open_fullscreen_vis(); wait(300)
-    assert fs is not None and fs.isVisible() and w.cfg.vis_active                       # analysers switched on
-    assert w.open_fullscreen_vis() is fs                                                # a second request reuses it
-    w.player.mp.visData.emit([-20.0] * 512, {"rms": [-12, -12], "peak": [-3, -3]}); wait(100)
-    assert max(fs.audio.raw) > 0.5 and fs.audio.level > 0.3                             # the engine's data reaches it
-    w.player.play_list(w.db.all_tracks("local"), 0); wait(300)
-    assert fs.track_text and " – " in fs.track_text
-    w._set_full("vis_full_effect", "Bars"); assert fs.effect.name == "Bars" and not fs.auto
-    w._set_full("vis_full_effect", "auto"); assert fs.auto
-    w._set_full("vis_full_cycle", 60); assert fs.cycle == 60 and w.cfg.vis_full_cycle == 60
-    fs.close(); wait(200)
-    assert w.fs_vis is None and not w.cfg.vis_active                                    # back to off when no panel is open
-    # Fullscreen menu lists every effect and the options
-    from PyQt6.QtWidgets import QMenu
-    m = QMenu(); w._fill_fullscreen_menu(m)
-    texts = [a.text() for a in m.actions()]
-    assert "Auto (cycle through all)" in texts and any("Bars" in t for t in texts) and any("Tunnel Vision" in t or np is None for t in texts)
-    # it refuses politely when the analysers are not available
-    w.cfg.bit_perfect = True
-    assert w.open_fullscreen_vis() is None and "GStreamer" in w.statusBar().currentMessage()
-    w.cfg.bit_perfect = False
-    # the visualizer panel can ask for it too
-    got = []
-    w.vis.fullscreenRequested.connect(lambda: got.append(1)); w.vis.mouseDoubleClickEvent(None)
-    assert got == [1]
-    # leaving with the dock open keeps the analysers on
-    w.dock_vis.show(); wait(100)
-    fs2 = w.open_fullscreen_vis(); wait(200); fs2.close(); wait(200)
-    assert w.cfg.vis_active
-
-
-@pytest.mark.skipif(np is None, reason="numpy needed")
-def test_switching_effect_clears_the_screen():
-    from hivefi.ui.viz_fullscreen import FullscreenVisualizer
-    fs = FullscreenVisualizer(Config()); fs.resize(640, 360); fs.show()
-    def run(frames=60):
-        for _ in range(frames):
-            fs.audio.feed([-12.0] * 512, {"rms": [-12, -12], "peak": [-3, -3]}); fs.audio.update(0.033); fs.grab()
-    fs.select("Tunnel Vision"); run()
-    assert fs._fb is not None and fs._fb.buf[..., :3].max() > 40                       # the feedback buffer is full of picture
-    fs.select("Spiral Galaxy")                                                         # another feedback effect
-    assert fs._fb.buf[..., :3].max() == 0                                              # ... starts from black, not a faded echo
-    run(); assert fs._fb.buf[..., :3].max() > 40
-    fs.select("Bars"); fs.select("Tunnel Vision")                                      # via a classic one and back
-    assert fs._fb.buf[..., :3].max() == 0
-    # classic effects forget their particles / rings / sparks / stars when they are chosen again
-    fs.select("Particles"); run()
-    assert fs.effect.ps
-    fs.select("Battery"); run(); assert fs.effect.rings
-    fs.select("Particles"); assert fs.effect.ps == []
-    fs.select("Battery"); assert fs.effect.rings == []
-    fs.select("Fireworks")
-    for i in range(90):                                                                # a kick every 15 frames makes beats
-        mags = [-80.0] * 512
-        if i % 15 == 0:
-            mags[:40] = [-8.0] * 40
-        fs.audio.feed(mags, {"rms": [-15, -15], "peak": [-4, -4]}); fs.audio.update(0.033); fs.grab()
-    assert fs.effect.sparks
-    fs.next_effect(1); fs.next_effect(-1); assert fs.effect.name == "Fireworks" and fs.effect.sparks == []
-    # automatic cycling clears too
-    fs.set_auto(True, 5); fs.select("Tunnel Vision"); fs.set_auto(True, 5); run()
-    fs._since_switch = 6; fs._tick()
-    assert fs._fb.buf[..., :3].max() == 0 or fs.effect.family != "milkdrop"
-    names = fs.names(); fs.select(names[0]); assert len(fs.effects) == len(names)       # the list itself is unchanged
-    fs.close()
-
-
 def test_hostile_numbers_never_reach_the_painters():
     """NaN / infinite / absurd values from the analysers or a zero-sized window used to raise inside the effects."""
     nan, inf = float("nan"), float("inf")
@@ -233,40 +124,6 @@ def test_hostile_numbers_never_reach_the_painters():
                     e.paint(p, w, h, a); e.paint(p, w, h, a)
                 finally:
                     p.end()
-
-
-def test_a_broken_effect_cannot_take_the_program_down(capsys, monkeypatch):
-    from hivefi.ui.viz_fullscreen import FullscreenVisualizer
-    fs = FullscreenVisualizer(Config()); fs.resize(400, 300); failed = []
-    fs.effectFailed.connect(lambda n, m: failed.append((n, m)))
-    fs.auto = False
-    fs.select("Battery")
-    def boom(*a, **k):
-        raise ZeroDivisionError("division by zero")
-    fs.effect.paint = boom
-    fs.grab()                                                  # used to abort the whole application
-    assert failed and failed[0][0] == "Battery" and "ZeroDivisionError" in failed[0][1]
-    assert "Battery" in fs.broken and fs.effect.name != "Battery"
-    assert "ZeroDivisionError" in capsys.readouterr().err        # the traceback is still printed for the bug report
-    n = len(failed)
-    for _ in range(5):
-        fs.grab()                                              # the next effect keeps painting
-    assert len(failed) == n
-    fs.set_auto(True, 5); seen = set()
-    for _ in range(3 * len(fs.effects)):
-        fs._since_switch = 6; fs._tick(); seen.add(fs.effect.name)
-    assert "Battery" not in seen and len(seen) >= 3            # automatic cycling avoids the broken effect
-    # everything broken: no crash, no endless switching
-    for cls in vizfx.effect_classes():                         # (effects are re-created when chosen: patch the classes)
-        monkeypatch.setattr(cls, "paint", boom, raising=False)
-        if cls.family == "milkdrop":
-            monkeypatch.setattr(cls, "paint_into", boom)
-    for _ in range(len(fs.effects) + 3):
-        fs.grab()
-    assert len(fs.broken) == len(fs.effects)
-    fs.grab()
-    # a window with no size paints nothing and does not fail
-    z = FullscreenVisualizer(Config()); z.resize(0, 0); z.grab(); assert not z.broken
 
 
 @pytest.mark.skipif(np is None, reason="numpy needed")
@@ -306,21 +163,6 @@ def test_feedback_effects_really_feed_back(tmp_path):
     assert fb.buf[..., :3].max() < 25                    # and faded away
 
 
-@pytest.mark.parametrize("name", [c.name for c in vizfx.effect_classes()])
-def test_opens_with_a_saved_fixed_effect(name):
-    """Choosing an effect remembers it; opening the visualizer again with it saved used to raise AttributeError in the
-    constructor (the effect was selected before the feedback buffer existed) and take the program down."""
-    from hivefi.ui.viz_fullscreen import FullscreenVisualizer
-    cfg = Config(); cfg.vis_full_effect = name
-    fs = FullscreenVisualizer(cfg); failed = []
-    fs.effectFailed.connect(lambda n, m: failed.append((n, m)))
-    fs.resize(400, 300); fs.show()
-    for _ in range(10):
-        loud(fs.audio); fs.repaint()
-    assert fs.effect.name == name and not fs.auto and not failed
-    fs.close()
-
-
 @pytest.mark.skipif(np is None, reason="numpy needed")
 def test_warp_works_on_the_image_itself_and_keeps_it_opaque():
     fb = vizfx.Feedback(64, 36)
@@ -335,17 +177,6 @@ def test_warp_works_on_the_image_itself_and_keeps_it_opaque():
     assert abs(m - m[:, ::-1]).max() <= 1 and abs(m - m[::-1]).max() <= 1   # mirror: symmetric both ways
 
 
-def test_soft_effects_render_through_a_smaller_buffer():
-    from hivefi.ui.viz_fullscreen import FullscreenVisualizer
-    cfg = Config(); cfg.vis_full_effect = "Scope"
-    fs = FullscreenVisualizer(cfg); fs.resize(1600, 900); fs.show()
-    for _ in range(5):
-        loud(fs.audio); img = fs.grab().toImage()                # grab() paints the window, offscreen too
-    assert fs._soft is not None and fs._soft.width() == 960 and not fs.broken
-    assert any(img.pixelColor(x, y).value() > 60 for x in range(0, 1600, 40) for y in range(0, 900, 20))
-    fs.close()
-
-
 def test_panel_pauses_and_spectrogram_ring():
     from hivefi.ui.visualizer import VisualizerPanel
     v = VisualizerPanel(style="spectrogram", bars=32); v.resize(200, 100); v.show()
@@ -358,3 +189,135 @@ def test_panel_pauses_and_spectrogram_ring():
     img = v.grab().toImage()
     assert img.pixelColor(100, 50).value() > 0                 # filled across, no black seam in the middle
     v.close()
+
+
+def _panel(style="bars", size=(400, 300)):
+    from hivefi.ui.visualizer import VisualizerPanel
+    v = VisualizerPanel(style)
+    v.styleChanged.connect(v.set_style)                        # (the window does this: it also saves the choice)
+    v.resize(*size); v.show(); wait(50)
+    return v
+
+
+def test_keys_step_styles_and_auto_cycles():
+    v = _panel()
+    styles = v.styles()
+    assert styles[:6] == ["bars", "mirror", "line", "radial", "spectrogram", "vu"] and "auto" in styles
+    QTest.keyClick(v, Qt.Key.Key_Right); assert v.style_name == "mirror"
+    QTest.keyClick(v, Qt.Key.Key_Left); QTest.keyClick(v, Qt.Key.Key_Left); assert v.style_name == styles[-1]
+    QTest.keyClick(v, Qt.Key.Key_Space); assert v.style_name == "auto"
+    v.cycle = 5; seen = set()
+    for _ in range(len(vizfx.effect_classes())):
+        loud(v._fx_audio or vizfx.Audio()); v._since_switch = 6; v.grab(); seen.add(v.effect_name)
+    assert len(seen) >= len(vizfx.effect_classes()) - 1                # a shuffled round: each effect gets a turn
+    shown = v.effect_name
+    QTest.keyClick(v, Qt.Key.Key_Space); assert v.style_name == "fx:" + shown   # Space again: stay on this one
+    QTest.keyClick(v, Qt.Key.Key_O); assert v.overlay
+    v.set_track({"artist": "A", "title": "T"}); assert v.track_text == "A – T"
+    v.close()
+
+
+def test_fullscreen_is_the_same_widget_and_comes_back():
+    from PyQt6.QtWidgets import QDockWidget, QMainWindow
+    mw = QMainWindow(); dock = QDockWidget("Vis", mw); mw.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+    v = _panel("fx:Scope", (300, 200)); dock.setWidget(v); mw.resize(800, 600); mw.show(); wait(100)
+    changed = []; v.fullscreenChanged.connect(changed.append)
+    QTest.keyClick(v, Qt.Key.Key_F); wait(100)
+    assert v.is_fullscreen and v.isWindow() and v.isVisible() and v.style_name == "fx:Scope" and changed == [True]
+    assert dock.widget() is not v and "full screen" in dock.widget().text()      # a note holds its place
+    v._cursor_at -= 5; v._tick(); assert v.cursor().shape() == Qt.CursorShape.BlankCursor
+    v.close(); wait(50)                                          # Alt+F4 / close: back in the dock, not gone
+    assert not v.is_fullscreen and dock.widget() is v and not v.isWindow() and changed == [True, False]
+    QTest.mouseDClick(v, Qt.MouseButton.LeftButton); wait(50); assert v.is_fullscreen
+    QTest.keyClick(v, Qt.Key.Key_Escape); wait(50); assert not v.is_fullscreen and dock.widget() is v
+    mw.close()
+
+
+def test_big_soft_effects_render_through_a_smaller_buffer():
+    v = _panel("fx:Scope", (1600, 900))
+    for _ in range(5):
+        loud(v._fx_audio or vizfx.Audio()); img = v.grab().toImage()
+    assert v._soft is not None and v._soft.width() == 960 and not v.broken
+    assert any(img.pixelColor(x, y).value() > 60 for x in range(0, 1600, 40) for y in range(0, 900, 20))
+    v.close()
+
+
+@pytest.mark.skipif(np is None, reason="numpy needed")
+def test_switching_effect_starts_clean():
+    v = _panel("fx:Tunnel Vision", (640, 360))
+    def run(frames=40):
+        for _ in range(frames):
+            if v._fx_audio is not None:
+                v._fx_audio.feed([-12.0] * 512, {"rms": [-12, -12], "peak": [-3, -3]})
+            v.grab()
+    run(); assert v._fx_fb is not None and v._fx_fb.buf[..., :3].max() > 40
+    v.set_style("fx:Spiral Galaxy"); assert v._fx is None and v._fx_fb is None           # a fresh effect and buffer
+    v.set_style("fx:Particles"); run(); assert v._fx.ps
+    v.set_style("fx:Particles"); assert v._fx is None                                  # chosen again: starts over
+    v.close()
+
+
+def test_a_broken_effect_cannot_take_the_program_down(capsys, monkeypatch):
+    v = _panel("fx:Battery"); failed = []
+    v.effectFailed.connect(lambda n, m: failed.append((n, m)))
+    def boom(*a, **k):
+        raise ZeroDivisionError("division by zero")
+    monkeypatch.setattr(vizfx.effect_classes()[[c.name for c in vizfx.effect_classes()].index("Battery")], "paint", boom)
+    v.grab()                                                   # used to abort the whole application
+    assert failed and failed[0][0] == "Battery" and "ZeroDivisionError" in failed[0][1]
+    assert "Battery" in v.broken and v.style_name != "fx:Battery"
+    assert "ZeroDivisionError" in capsys.readouterr().err
+    n = len(failed)
+    for _ in range(5):
+        v.grab()
+    assert len(failed) == n
+    v.set_style("auto"); v.cycle = 5; seen = set()
+    for _ in range(3 * len(vizfx.effect_classes())):
+        v._since_switch = 6; v.grab(); seen.add(v.effect_name)
+    assert "Battery" not in seen and len(seen) >= 3
+    v.close()
+
+
+@pytest.mark.parametrize("name", [c.name for c in vizfx.effect_classes()])
+def test_every_effect_paints_in_the_panel(name):
+    v = _panel("fx:" + name, (400, 300)); failed = []
+    v.effectFailed.connect(lambda n, m: failed.append((n, m)))
+    for _ in range(6):
+        if v._fx_audio is not None:
+            loud(v._fx_audio)
+        v.grab()
+    assert v.style_name == "fx:" + name and not failed
+    v.close()
+
+
+def test_integration_with_the_window(win):
+    w = win
+    w.dock_vis.show(); wait(100)
+    w._set_vis_style("fx:Scope")
+    fs = w.open_fullscreen_vis(); wait(200)
+    assert fs is w.vis and fs.is_fullscreen and w.cfg.vis_active and fs.style_name == "fx:Scope"   # the same thing
+    w.player.mp.visData.emit([-20.0] * 512, {"rms": [-12, -12], "peak": [-3, -3]}); wait(100)
+    assert fs._fx_audio is not None and max(fs._fx_audio.raw) > 0.5
+    assert w.open_fullscreen_vis() is None and not fs.is_fullscreen and w.dock_vis.widget() is fs   # F8 again: back
+    # the Visualizer tab is the same widget too, with the same settings, and it is what F8 takes full screen
+    w._open_page("visualizer"); wait(200)
+    page = w._vis_page_panel()
+    assert page is not None and page.style_name == "fx:Scope"
+    w._set_vis_style("radial"); assert page.style_name == "radial" and w.vis.style_name == "radial"
+    page.styleChanged.emit("mirror"); assert w.cfg.vis_style == "mirror" and w.vis.style_name == "mirror"
+    fs = w.open_fullscreen_vis(); wait(100)
+    assert fs is page and page.is_fullscreen and not w.vis._timer.isActive()            # the others pause
+    fs.exit_fullscreen(); wait(100); assert not page.is_fullscreen and page.isVisible()
+    w._set_vis_motion(cycle=60, quality="high"); assert page.cycle == 60 and w.vis.quality == "high"
+    # View → Visualizer → Style lists the styles, Auto, the effects
+    from PyQt6.QtWidgets import QMenu
+    m = QMenu(); w._fill_vis_style_menu(m)
+    texts = [a.text() for a in m.actions()]
+    assert "Spectrum bars" in texts and any(t.startswith("Auto") for t in texts)
+    classic = next(a.menu() for a in m.actions() if a.text().startswith("Classic Effects"))
+    assert "Scope" in [a.text() for a in classic.actions()]
+    assert next(a for a in m.actions() if a.text().startswith("Feedback Effects"))
+    # it refuses politely when the analysers are not available
+    w.cfg.bit_perfect = True
+    assert w.open_fullscreen_vis() is None and "GStreamer" in w.statusBar().currentMessage()
+    w.cfg.bit_perfect = False

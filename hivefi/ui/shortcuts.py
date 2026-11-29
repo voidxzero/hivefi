@@ -2,6 +2,24 @@
 from PyQt6.QtGui import QAction, QKeySequence
 
 
+# commands that moved when the menus were reorganised: old path -> new path (saved shortcuts follow them)
+MOVED = {
+    "View ▸ Focus Search": "Edit ▸ Search Library",
+    "File ▸ Preferences…": "Edit ▸ Preferences…",
+    "Edit ▸ Shuffle Play Selection": "Playback ▸ Shuffle Play Selection",
+    "Tools ▸ Process Inbox Now": "File ▸ Process Inbox Now",
+    "Tools ▸ Export Library / Selection…": "File ▸ Export Library / Selection…",
+    "View ▸ Track List: Details": "View ▸ Track List ▸ Details",
+    "View ▸ Track List: Album and Tracks": "View ▸ Track List ▸ Album and Tracks",
+    "View ▸ Visualizer Style ▸ Fullscreen Visualizer": "View ▸ Visualizer ▸ Full Screen",
+    "View ▸ Visualizer Style ▸ Show Visualizer": "View ▸ Visualizer ▸ Show Visualizer",
+    "View ▸ Visualizer Style ▸ Import MilkDrop Presets…": "View ▸ Visualizer ▸ Import Presets…",
+    "View ▸ Visualizer Style ▸ Import MilkDrop Preset Folder…": "View ▸ Visualizer ▸ Import Preset Folder…",
+    "View ▸ Visualizer Style ▸ Download Preset Packs…": "View ▸ Visualizer ▸ Download Preset Packs…",
+    "View ▸ Visualizer Style ▸ Open Presets Folder": "View ▸ Visualizer ▸ Open Presets Folder",
+}
+
+
 def _walk(menu, path):
     for a in menu.actions():
         if a.menu() is not None:

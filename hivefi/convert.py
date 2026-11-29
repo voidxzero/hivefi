@@ -47,6 +47,32 @@ def command(src, dst, label) -> list[str]:
     return cmd + audio + [str(dst)]
 
 
+def run(src, dst, label, duration=0.0, on_progress=None, cancelled=lambda: False):
+    """Convert one file, calling on_progress(fraction 0..1) as ffmpeg works through it (it reports its position
+    about twice a second; needs the length in seconds). Raises RuntimeError with ffmpeg's message on failure."""
+    cmd = command(src, dst, label)
+    cmd[1:1] = ["-progress", "pipe:1", "-nostats"]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
+    try:
+        for line in p.stdout:
+            if cancelled():
+                p.kill(); break
+            key, _, val = line.strip().partition("=")
+            if on_progress and duration and key in ("out_time_us", "out_time_ms"):    # (both are microseconds)
+                try:
+                    on_progress(max(0.0, min(1.0, int(val) / 1e6 / duration)))
+                except ValueError:
+                    pass
+        err = p.stderr.read()
+    finally:
+        rc = p.wait()
+    if rc != 0:
+        Path(dst).unlink(missing_ok=True)
+        raise RuntimeError("cancelled" if cancelled() else (err.strip().splitlines() or ["ffmpeg failed"])[-1])
+    if on_progress:
+        on_progress(1.0)
+
+
 def convert_tracks(tracks, dest_root, label, pattern=organizer.DEFAULT_PATTERN, progress=None):
     """Returns (done, errors). Existing destination files are skipped, sources are never modified."""
     ext = FORMATS[label][0]

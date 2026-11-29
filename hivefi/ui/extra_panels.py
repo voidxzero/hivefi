@@ -1,7 +1,7 @@
-"""Extra copies of panels: View → Add Panel opens another Visualizer, Now Playing, Up Next, Lyrics or Track Info
+"""Extra copies of panels: View → Panels → Add Panel opens another Visualizer, Now Playing, Up Next, Lyrics or Track Info
 panel next to the built-in one. Each copy keeps its own settings (a second visualizer can run another effect), is
 saved with the layout (`cfg.extra_panels`, rebuilt before the window state is restored so it comes back in its
-place) and is removed with View → Remove Panel or Close in its title bar menu."""
+place) and is removed with View → Panels → Remove Panel or Close in its title bar menu."""
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QDockWidget, QWidget
 
@@ -66,10 +66,13 @@ class ExtraPanelsMixin:
         self.cfg.extra_panels = [c for c in self.cfg.extra_panels if c.get("id") != pid]
         w = e["widget"]
         if e["conf"]["kind"] == "vis":
-            try:
-                self.player.mp.visData.disconnect(w.feed)
-            except TypeError:
-                pass
+            if w.is_fullscreen:
+                w.exit_fullscreen()
+            for sig, slot in ((self.player.mp.visData, w.feed), (self.player.trackChanged, w.set_track)):
+                try:
+                    sig.disconnect(slot)
+                except TypeError:
+                    pass
         if e["conf"]["kind"] == "lyrics":
             try:
                 self.player.positionChanged.disconnect(w.set_position)
@@ -82,17 +85,9 @@ class ExtraPanelsMixin:
 
     def _make_extra(self, conf):
         from .panels import LyricsPanel, NowPlayingPanel, TrackInfoPanel, UpNextPanel
-        from .visualizer import VisualizerPanel
         kind, c, P = conf["kind"], self.cfg, self.player
         if kind == "vis":
-            w = VisualizerPanel(conf.get("style", c.vis_style), conf.get("bars", c.vis_bars), conf.get("peaks", c.vis_peaks),
-                                conf.get("colors", c.vis_colors), conf.get("custom", c.vis_custom))
-            w.styleChanged.connect(lambda name: (conf.update(style=name), w.set_style(name)))
-            w.optionsChanged.connect(lambda: conf.update(bars=w.n_bars, peaks=w.peaks_on))
-            w.colorsChanged.connect(lambda scheme, custom: (conf.update(colors=scheme, custom=list(custom)),
-                                                           w.set_colors(scheme, custom)))
-            w.fullscreenRequested.connect(self.open_fullscreen_vis)
-            P.mp.visData.connect(w.feed)
+            w = self._make_vis_panel(conf)
         elif kind == "np":
             w = NowPlayingPanel(c)
             w.navigate.connect(self._np_navigate); w.configureRequested.connect(self._configure_now_playing)

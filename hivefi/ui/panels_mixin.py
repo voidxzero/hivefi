@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (QDockWidget, QFrame, QHBoxLayout, QInputDialog, QLa
 from .. import session, waveform
 from . import icons
 from .seekbar import STYLES as SEEK_STYLES, SeekBar
-from .visualizer import STYLES as VIS_STYLES, VisualizerPanel
+from .visualizer import VisualizerPanel
 
 BUILTIN_LAYOUTS = ("Default", "Minimal", "Now Playing focus", "Everything")
 STATE_VERSION = 4          # bump when docks are added/removed: an older saved arrangement is then ignored
@@ -283,64 +283,117 @@ class PanelsMixin:
 
     # ------------------------------------------------------------------ visualizer
     def _build_visualizer(self):
-        c = self.cfg
-        self.vis = VisualizerPanel(c.vis_style, c.vis_bars, c.vis_peaks, c.vis_colors, c.vis_custom)
+        self.vis = self._make_vis_panel()
         self.dock_vis = self._dock("Visualizer", self.vis, "dock_vis", Qt.DockWidgetArea.RightDockWidgetArea)
-        self.vis.styleChanged.connect(self._set_vis_style)
-        self.vis.optionsChanged.connect(self._vis_options)
-        self.vis.colorsChanged.connect(self._set_vis_colors)
-        self.vis.fullscreenRequested.connect(self.open_fullscreen_vis)
         self.dock_vis.visibilityChanged.connect(self._vis_visible)
-        self.player.mp.visData.connect(self.vis.feed)
         self._update_vis_availability()
+
+    def _make_vis_panel(self, conf=None):
+        """A visualizer panel fed by the engine. Without `conf` it follows the main visualizer settings (the built-in
+        panel and the Visualizer page); an added panel keeps its own in `conf`."""
+        c = self.cfg
+        src = conf if conf is not None else {}
+        w = VisualizerPanel(src.get("style", c.vis_style), src.get("bars", c.vis_bars), src.get("peaks", c.vis_peaks),
+                            src.get("colors", c.vis_colors), src.get("custom", c.vis_custom))
+        w.cycle, w.quality = int(c.vis_full_cycle), c.vis_full_quality
+        if conf is None:
+            w.styleChanged.connect(self._set_vis_style)
+            w.colorsChanged.connect(self._set_vis_colors)
+        else:
+            w.styleChanged.connect(lambda name: (conf.update(style=name), w.set_style(name)))
+            w.colorsChanged.connect(lambda scheme, custom: (conf.update(colors=scheme, custom=list(custom)),
+                                                           w.set_colors(scheme, custom)))
+        w.optionsChanged.connect(lambda: self._vis_options(w, conf))
+        w.fullscreenChanged.connect(lambda on: self._vis_fullscreen(w, on))
+        w.effectFailed.connect(lambda name, msg: self.statusBar().showMessage(
+            f"Visualizer effect '{name}' hit a problem and was skipped ({msg})", 10000))
+        self.player.mp.visData.connect(w.feed)
+        self.player.trackChanged.connect(w.set_track)
+        w.set_track(self.player.current)
+        if hasattr(self, "dock_vis"):
+            self._update_vis_availability()
+        return w
+
+    def _vis_page_panel(self):
+        pg = self.__dict__.get("_pages", {}).get("visualizer")
+        return pg.viz if pg is not None else None
+
+    def _vis_shared(self):
+        """The visualizers that follow the main settings: the built-in panel and the Visualizer page."""
+        return [v for v in (self.vis, self._vis_page_panel()) if v is not None]
+
+    def _all_vis(self):
+        out = list(self._views("vis")) if hasattr(self, "_extras") else [self.vis]
+        page = self._vis_page_panel()
+        return out + ([page] if page is not None else [])
 
     def _set_vis_style(self, name):
         self.cfg.vis_style = name
-        self.vis.set_style(name)
+        for v in self._vis_shared():
+            v.set_style(name)
+
+    def _set_vis_colors(self, scheme, custom):
+        self.cfg.vis_colors, self.cfg.vis_custom = scheme, list(custom)
+        for v in self._vis_shared():
+            v.set_colors(scheme, custom)
+
+    def _vis_options(self, src=None, conf=None):
+        """A panel changed its bars / peak caps (its own, or the main ones) or Auto timing / Quality (shared by all)."""
+        src = src or self.vis
+        if conf is not None:
+            conf.update(bars=src.n_bars, peaks=src.peaks_on)
+        else:
+            self.cfg.vis_bars, self.cfg.vis_peaks = src.n_bars, src.peaks_on
+            for v in self._vis_shared():
+                if v is not src:
+                    v.peaks_on = src.peaks_on
+                    if v.n_bars != src.n_bars:
+                        v.set_bars(src.n_bars)
+        self._set_vis_motion(src.cycle, src.quality)
+
+    def _set_vis_motion(self, cycle=None, quality=None):
+        c = self.cfg
+        if cycle is not None:
+            c.vis_full_cycle = int(cycle)
+        if quality is not None:
+            c.vis_full_quality = quality
+        for v in self._all_vis():
+            v.cycle, v.quality = int(c.vis_full_cycle), c.vis_full_quality
 
     def open_fullscreen_vis(self, _checked=False):
-        """The full-screen visualizer: MilkDrop-style feedback effects and classic media-player effects."""
-        from .viz_fullscreen import FullscreenVisualizer
-        if getattr(self, "fs_vis", None) is not None:
-            self.fs_vis.activateWindow(); return self.fs_vis
+        """Full screen (F8): the visualizer you are looking at - the Visualizer page when it is open, else the panel
+        that has the focus or the first one on screen - taken out of its place and shown over the whole screen, as
+        it is. Asked again while one is full screen, it brings it back."""
+        views = self._all_vis()
+        on = next((v for v in views if v.is_fullscreen), None)
+        if on is not None:
+            on.exit_fullscreen(); return None
         c, mp = self.cfg, self.player.mp
         if mp.engine != "gst" or not c.vis_enabled or c.bit_perfect:
             self.statusBar().showMessage("The visualizer needs the GStreamer engine with the analysers on and "
                                          "bit-perfect mode off.", 8000)
             return None
-        fs = self.fs_vis = FullscreenVisualizer(c, self)
-        mp.visData.connect(fs.feed)
-        self.player.trackChanged.connect(fs.set_track)
-        fs.set_track(self.player.current)
-        was_active = c.vis_active
-        c.vis_active = True
-        for v in self._views("vis"):
-            v.set_paused(True)                                 # the panels behind it would keep drawing every frame
-        self.player.configure(relook=False)                    # the analysers must be posting while it is shown
-        def closed():
-            try:
-                mp.visData.disconnect(fs.feed); self.player.trackChanged.disconnect(fs.set_track)
-            except TypeError:
-                pass
-            self.fs_vis = None
-            for v in self._views("vis"):
-                v.set_paused(False)
-            c.vis_active = bool(was_active or self._kind_visible("vis"))
-            self.player.configure(relook=False)
-            c.save()
-            fs.deleteLater()
-        fs.closed.connect(closed)
-        fs.effectFailed.connect(lambda name, msg: self.statusBar().showMessage(
-            f"Visualizer effect '{name}' hit a problem and was skipped ({msg})", 10000))
-        fs.start()
-        return fs
+        page = self._vis_page_panel()
+        focus = self.focusWidget() if hasattr(self, "focusWidget") else None
+        src = (page if page is not None and getattr(self, "_page_shown", None) == "visualizer" else
+               next((v for v in views if v is focus), None) or next((v for v in views if v.isVisible()), None) or self.vis)
+        src.enter_fullscreen()
+        return src
 
-    def _set_vis_colors(self, scheme, custom):
-        self.cfg.vis_colors, self.cfg.vis_custom = scheme, list(custom)
-        self.vis.set_colors(scheme, custom)
-
-    def _vis_options(self):
-        self.cfg.vis_bars, self.cfg.vis_peaks = self.vis.n_bars, self.vis.peaks_on
+    def _vis_fullscreen(self, w, on):
+        """A visualizer went full screen or came back: the others pause (being covered does not hide a widget, they
+        would keep drawing every frame behind it) and the analysers stay on while it is shown."""
+        c = self.cfg
+        for v in self._all_vis():
+            if v is not w:
+                v.set_paused(on)
+        if on:
+            c.vis_active = True
+        else:
+            page = self.__dict__.get("_pages", {}).get("visualizer")
+            c.vis_active = bool(self._kind_visible("vis") or (page is not None and page.isVisible()))
+            self.activateWindow()
+        self.player.configure(relook=False)
 
     def _vis_visible(self, _visible=None):
         visible = self._kind_visible("vis") if hasattr(self, "_extras") else bool(_visible)   # any visualizer panel
@@ -350,7 +403,7 @@ class PanelsMixin:
 
     def _update_vis_availability(self):
         c, mp = self.cfg, self.player.mp
-        for v in (self._views("vis") if hasattr(self, "np_panel") else [self.vis]):
+        for v in (self._all_vis() if hasattr(self, "np_panel") else [self.vis]):
             v.rate = int(c.output_rate or 44100)
             v.available = bool(mp.engine == "gst" and c.vis_enabled and not c.bit_perfect)
             v.note = ("Bit-perfect mode bypasses all processing, including the analysers." if c.bit_perfect else

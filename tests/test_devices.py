@@ -201,10 +201,17 @@ def test_devices_window(win, tmp_path, monkeypatch):
     rb = rockbox(tmp_path)
     w = win
     w.cfg.device_folders = [str(rb)]
+    w.cfg.device_popup = True
+    assert w._devices_win is None
     w._devices_changed(force=True)
+    for _ in range(50):                                           # found in the background ...
+        wait(100)
+        if w._devices and w._devices_win is not None and not w._devices_win._busy and w._devices_win.dev:
+            break
     assert [d.kind for d in w._devices] == ["rockbox"]
-    dw = w.open_devices(); wait(500)
-    assert dw.dev and dw.dev.kind == "rockbox" and dw.tabs.isVisible()
+    dw = w._devices_win                                           # ... and the window opened on it by itself
+    assert dw is not None and dw.isVisible() and dw.dev and dw.dev.kind == "rockbox" and dw.tabs.isVisible()
+    assert dw.b_eject.text() == "" and not dw.b_eject.icon().isNull()
     labels = [dw.info.itemAt(i, dw.info.ItemRole.LabelRole).widget().text() for i in range(dw.info.rowCount())]
     assert "Rockbox version:" in labels and "Battery:" in labels and "Capacity:" in labels
     # choose one artist; the choice is remembered for this device
@@ -215,11 +222,15 @@ def test_devices_window(win, tmp_path, monkeypatch):
     item.setCheckState(Qt.CheckState.Checked); wait(300)
     assert w.cfg.devices[dw.dev.uid]["artists"] == ["Local"] and w.cfg.devices[dw.dev.uid]["what"] == "selected"
     assert "Chosen: 2 tracks" in dw.sel_info.text()
+    seen = []
+    dw.pbar.valueChanged.connect(lambda _v: seen.append((dw.stack.isEnabled(), dw.top_w.isEnabled(), dw.pbar.isVisible())))
     dw._sync(dry=False)
     for _ in range(60):
         wait(200)
         if not dw._busy and dw.model.tracks:
             break
+    assert seen and all(s == (False, False, True) for s in seen)   # greyed out with a progress bar while it ran
+    assert dw.stack.isEnabled() and dw.top_w.isEnabled() and dw.pbar.isHidden()
     assert sorted(t["title"] for t in dw.model.tracks) == ["L1", "L2"]
     assert (rb / "Music/Local/LA").is_dir()
     # Send to Device from the track list's menu
@@ -308,7 +319,13 @@ def test_devices_window_imports_ipod_plays(win, tmp_path):
     mount = tmp_path / "ipod"; mount.mkdir()
     gpod.init_ipod(str(mount), "MA450", "My iPod")
     w.cfg.device_folders = [str(mount)]
+    w.cfg.device_popup = False
     w._devices_changed(force=True)
+    for _ in range(50):
+        wait(100)
+        if w._devices:
+            break
+    assert w._devices_win is None                                  # no window without the setting
     dw = w.open_devices()
 
     def idle():
@@ -332,3 +349,57 @@ def test_devices_window_imports_ipod_plays(win, tmp_path):
     dw.close(); dw = w.open_devices(); idle(); idle()                # read again: nothing counted twice
     assert w.db.track(l1["id"])["play_count"] == before + 2
     dw.close()
+
+
+def test_progress_tracker_speed_eta_and_throttle():
+    from hivefi import progress
+    now = [0.0]
+    out = []
+    t = progress.Tracker(out.append, clock=lambda: now[0])
+    for i in range(1, 11):                                         # 10 files of 2 MB, one a second
+        for _ in range(20):                                        # reported in 100 kB pieces
+            now[0] += 0.05
+            t(f"Syncing {i}/10", i, 10, 100_000)
+    assert 15 <= len(out) <= 100                                   # throttled, not one per piece
+    assert out[-1]["done"] == 10                                   # the last file is always shown
+    last = t.state()
+    assert last["done"] == 10 and last["total"] == 10 and last["bytes"] == 20_000_000
+    assert 1.5e6 < last["speed"] < 2.5e6                           # about 2 MB/s
+    assert progress.fmt_speed(2_000_000) == "2.0 MB/s" and progress.fmt_eta(83) == "1:23"
+    assert "MB/s" in progress.describe(dict(text="Syncing 3/10", speed=2e6, eta=10)) and "0:10 left" in \
+        progress.describe(dict(text="x", speed=0, eta=10))
+    plain = []
+    for i in range(1, 101):
+        progress.report(plain.append, f"Reading {i}/100", i, 100)
+        progress.report(plain.append, f"Reading {i}/100", i, 100, 5)   # byte reports never reach a plain callback
+    assert len(plain) == 11                                        # 1, 10, 20 ... 100
+
+
+def test_copy_file_reports_bytes(tmp_path):
+    from hivefi import progress
+    src = tmp_path / "a.bin"; src.write_bytes(b"x" * (3 * 1024 * 1024 + 5))
+    got = []
+    sink = lambda text, done=None, total=None, nbytes=0, sub=None: got.append(nbytes)  # noqa: E731
+    sink.rich = True
+    progress.copy_file(src, tmp_path / "b.bin", sink, "Copying 1/1", 1, 1)
+    assert (tmp_path / "b.bin").read_bytes() == src.read_bytes() and sum(got) == src.stat().st_size and len(got) == 4
+
+
+@need_ffmpeg
+def test_conversion_reports_its_own_progress(tmp_path):
+    import subprocess
+    from hivefi import convert, progress
+    src = tmp_path / "tone.wav"
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=20",
+                    str(src)], check=True)
+    fracs = []
+    convert.run(src, tmp_path / "tone.mp3", "MP3 V0 (VBR ~245 kbps)", 20.0, fracs.append)
+    assert (tmp_path / "tone.mp3").stat().st_size > 0 and fracs[-1] == 1.0 and fracs == sorted(fracs)
+    with pytest.raises(RuntimeError):
+        convert.run(tmp_path / "missing.wav", tmp_path / "x.mp3", "MP3 V0 (VBR ~245 kbps)", 5.0)
+    assert not (tmp_path / "x.mp3").exists()
+    out = []
+    t = progress.Tracker(out.append, interval=0)
+    t("Syncing 1/2", 1, 2, sub=("Converting a.flac", 0.5)); t("Syncing 1/2", 1, 2, 1000)
+    assert out[0]["sub"] == ("Converting a.flac", 0.5) and out[-1]["sub"] is None
+    assert "Converting a.flac 50%" in progress.describe(out[0])

@@ -404,6 +404,7 @@ QSlider::sub-page:vertical, QSlider::add-page:vertical {{ background: transparen
 QSlider::handle:vertical {{ background: {t['accent']}; height: 12px; margin: 0 -5px; border-radius: 6px; }}
 QToolTip {{ background: {t['button']}; color: {t['text']}; border: 1px solid {t['accent']}; }}
 QListWidget#albumgrid::item:selected {{ background: {t['highlight']}; color: {t['hl_text']}; }}
+QMenu {{ menu-scrollable: 1; }}
 """
     t = complete_tokens(t)
     r, rp = int(t.get("r", 3)), int(t.get("r_panel", 4))

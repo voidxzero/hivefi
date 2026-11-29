@@ -3,15 +3,18 @@ the library is synced to it."""
 import os
 from collections import Counter
 
-from PyQt6.QtCore import QAbstractTableModel, QModelIndex, QRectF, QSortFilterProxyModel, Qt, QTimer
+from PyQt6.QtCore import QAbstractTableModel, QModelIndex, QRectF, QSortFilterProxyModel, QSize, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPalette
 from PyQt6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
                              QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QSplitter, QStackedWidget,
+                             QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QRadioButton, QSplitter,
+                             QStackedWidget,
                              QTabWidget, QTableView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import convert, devices, gpod
+from ..progress import Tracker, fmt_eta, fmt_speed
 from ..stats import fmt_size
+from .icons import glyph_icon
 from .models import fmt_time
 
 MUSIC_COLOR, OTHER_COLOR = QColor("#4a90d9"), QColor("#e0a030")
@@ -117,6 +120,23 @@ def _checklist(items, checked, placeholder):
     return w, lst
 
 
+class _Job(QThread):
+    """A device job off the window's thread: fn(progress) with a Tracker, so the window gets counts and speed."""
+    progress = pyqtSignal(object)
+    done = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def run(self):
+        try:
+            self.done.emit(self.fn(Tracker(self.progress.emit)))
+        except Exception as e:  # noqa: BLE001 - shown in the window
+            self.failed.emit(str(e) or type(e).__name__)
+
+
 class DevicesWindow(QDialog):
     def __init__(self, main):
         super().__init__(main)
@@ -127,6 +147,10 @@ class DevicesWindow(QDialog):
         self._busy, self._cancel = False, False
         self._profile = None
         self._lists = {}
+        self._battery = {}                                   # uid -> battery text (asking can take seconds)
+        self._pls = []
+        self._job = None
+        self._want_uid = None                                # select this device once the list is in
 
         self.combo = QComboBox(); self.combo.setMinimumWidth(260)
         self.combo.currentIndexChanged.connect(self._select)
@@ -134,8 +158,10 @@ class DevicesWindow(QDialog):
         self.b_folder = QPushButton("Add Folder…"); self.b_folder.clicked.connect(self._add_folder)
         self.b_folder.setToolTip("Use a player mounted somewhere Hivefi does not look (it must have a .rockbox or "
                                  "iPod_Control folder)")
-        self.b_eject = QPushButton("Eject"); self.b_eject.clicked.connect(self._eject)
-        top = QHBoxLayout()
+        self.b_eject = QPushButton(); self.b_eject.clicked.connect(self._eject)
+        self.b_eject.setIcon(glyph_icon("eject")); self.b_eject.setIconSize(QSize(18, 18))
+        self.b_eject.setToolTip("Eject the device"); self.b_eject.setAccessibleName("Eject")
+        self.top_w = QWidget(); top = QHBoxLayout(self.top_w); top.setContentsMargins(0, 0, 0, 0)
         top.addWidget(QLabel("Device:")); top.addWidget(self.combo, 1)
         for b in (self.b_refresh, self.b_folder, self.b_eject):
             top.addWidget(b)
@@ -152,11 +178,22 @@ class DevicesWindow(QDialog):
         self.stack.addWidget(self.empty); self.stack.addWidget(self.tabs)
 
         self.status = QLabel(""); self.status.setWordWrap(True)
+        self.pbar = QProgressBar(); self.pbar.setTextVisible(True); self.pbar.hide()
+        self.speed = QLabel(""); self.speed.setMinimumWidth(150)
+        self.speed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter); self.speed.hide()
         self.b_cancel = QPushButton("Cancel"); self.b_cancel.clicked.connect(self._do_cancel); self.b_cancel.hide()
-        bottom = QHBoxLayout(); bottom.addWidget(self.status, 1); bottom.addWidget(self.b_cancel)
+        prow = QHBoxLayout(); prow.addWidget(self.pbar, 1); prow.addWidget(self.speed); prow.addWidget(self.b_cancel)
+        self.sub_w = QWidget(); srow = QHBoxLayout(self.sub_w); srow.setContentsMargins(0, 0, 0, 0)
+        self.sub_label = QLabel(""); self.sub_label.setObjectName("hint")
+        self.sub_bar = QProgressBar(); self.sub_bar.setRange(0, 100); self.sub_bar.setMaximumHeight(12)
+        self.sub_bar.setTextVisible(False); self.sub_bar.setMaximumWidth(260)
+        srow.addWidget(self.sub_label, 1); srow.addWidget(self.sub_bar)
+        self.sub_w.hide()                                    # a file being converted: its own progress
         lay = QVBoxLayout(self)
-        lay.addLayout(top); lay.addWidget(self.stack, 1); lay.addLayout(bottom)
+        lay.addWidget(self.top_w); lay.addWidget(self.stack, 1); lay.addWidget(self.status); lay.addLayout(prow)
+        lay.addWidget(self.sub_w)
         self._sum_timer = QTimer(self, singleShot=True, interval=150, timeout=self._update_selection_summary)
+        self._first = True
         self.refresh_devices()
 
     # --- pages -------------------------------------------------------------------------------------------------------
@@ -256,11 +293,28 @@ class DevicesWindow(QDialog):
         return w
 
     # --- devices -----------------------------------------------------------------------------------------------------
-    def refresh_devices(self):
+    def refresh_devices(self, select_uid=None):
+        """Look for players in the background (reading an iPod's system files and asking for its battery can take
+        seconds; the window stays responsive and greyed out meanwhile)."""
+        if select_uid:
+            self._want_uid = select_uid
         if self._busy:
             return
-        cur = self.dev.uid if self.dev else None
-        self.devs = devices.find(self.cfg.device_folders)
+        folders = list(self.cfg.device_folders)
+
+        def find(_prog):
+            found = devices.find(folders)
+            return found, {d.uid: devices.battery(d) for d in found}
+        self._start(find, self._found, "Looking for devices…")
+
+    def _found(self, result):
+        found, batt = result
+        self._battery.update(batt)
+        cur = self._want_uid or (self.dev.uid if self.dev else None)
+        self._want_uid = None
+        if self.dev and cur != self.dev.uid:
+            self.dev = None                                   # another device was asked for: open it afresh
+        self.devs = found
         self.combo.blockSignals(True)
         self.combo.clear()
         for d in self.devs:
@@ -275,7 +329,7 @@ class DevicesWindow(QDialog):
         else:
             self._close_lib(); self.dev = None
             self.stack.setCurrentWidget(self.empty)
-        self.b_eject.setEnabled(bool(self.devs)); self.combo.setEnabled(bool(self.devs))   # no empty drop-down
+        self._enable_top()
 
     def device_by_uid(self, uid):
         return next((d for d in self.devs if d.uid == uid), None)
@@ -304,9 +358,14 @@ class DevicesWindow(QDialog):
             self.status.setText(self.lib.why_not)
 
     def _load(self):
-        self._start(lambda prog: self.lib.load(prog, lambda: self._cancel), self._loaded, "Reading the device…")
+        lib = self.lib
 
-    def _loaded(self, _tracks=None):
+        def load(prog):
+            tracks = lib.load(prog, lambda: self._cancel)
+            return tracks, lib.playlists()
+        self._start(load, lambda r: self._loaded(r[0], r[1]), "Reading the device…")
+
+    def _loaded(self, _tracks=None, pls=None):
         i = self.combo.currentIndex()
         if self.dev and i >= 0:                              # an iPod's own name is known once its database is read
             self.combo.setItemText(i, f"{self.dev.title}  —  {self.dev.kind_label}")
@@ -314,7 +373,7 @@ class DevicesWindow(QDialog):
         if self.status.text().startswith("Reading"):
             self.status.setText("")
         self.music_info.setText(f"{len(self.lib.tracks)} tracks, {fmt_size(self.lib.music_bytes)}")
-        self._fill_playlists(); self._fill_summary()
+        self._fill_playlists(pls); self._fill_summary()
         if _tracks is not None:                              # just read from the device
             QTimer.singleShot(0, self._import_plays)
 
@@ -328,7 +387,7 @@ class DevicesWindow(QDialog):
             return
         n = self.main.record_outside_plays([(t, c, when) for t, c, when, _p in new])
         msg = f"Copied {n} play(s) of {len(new)} track(s) from the iPod into the library."
-        self._start(lambda _p: self.lib.ack_plays(new), lambda _r: (self.status.setText(msg), self._loaded()),
+        self._start(lambda _p: self.lib.ack_plays(new), lambda _r: (self._loaded(), self.status.setText(msg)),
                     "Updating the iPod's play counter…")
 
     def _fill_summary(self):
@@ -338,7 +397,7 @@ class DevicesWindow(QDialog):
         self.title.setText(d.title)
         while self.info.rowCount():
             self.info.removeRow(0)
-        for label, value in devices.summary(d, self.lib):
+        for label, value in devices.summary(d, self.lib, battery=self._battery.get(d.uid, "")):
             v = QLabel(value); v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             self.info.addRow(label + ":", v)
         total, used, free = devices.storage(d.mount)
@@ -369,9 +428,8 @@ class DevicesWindow(QDialog):
         if not tracks:
             self.status.setText("Nothing to send: only library tracks with a file (or server tracks) can go to a device.")
             return
-        api = self.main.api
-        self._start(lambda prog: self.lib.send(tracks, dict(self._profile, server=True), api, prog,
-                                               lambda: self._cancel),
+        api, lib, prof = self.main.api, self.lib, dict(self._profile, server=True)
+        self._start(lambda prog: (lib.send(tracks, prof, api, prog, lambda: self._cancel), lib.playlists()),
                     self._synced, f"Sending {len(tracks)} track(s)…")
 
     def _add_selection(self):
@@ -387,12 +445,14 @@ class DevicesWindow(QDialog):
                 self, "Remove from Device", f"Delete {len(sel)} track(s) from {self.dev.title}? They are only removed "
                 "from the device, not from this computer.") != QMessageBox.StandardButton.Yes:
             return
-        self._start(lambda _p: self.lib.remove(sel), self._after_change, "Removing…")
+        lib = self.lib
+        self._start(lambda _p: (lib.remove(sel), lib.playlists()), self._after_change, "Removing…")
 
-    def _after_change(self, errors=None):
+    def _after_change(self, r):
+        errors, pls = r
+        self._loaded(pls=pls)
         if errors:
             QMessageBox.warning(self, "Devices", "\n".join(errors[:12]))
-        self._loaded()
 
     def _copy_out(self):
         sel = self._chosen() or self.model.tracks
@@ -421,12 +481,17 @@ class DevicesWindow(QDialog):
             return
         name, ok = QInputDialog.getText(self, "New Playlist", "Name of the playlist on the device:")
         if ok and name.strip():
-            self._start(lambda _p: self.lib.new_playlist(name.strip(), sel), lambda _r: self._fill_playlists(),
+            lib = self.lib
+            self._start(lambda _p: (lib.new_playlist(name.strip(), sel), lib.playlists())[1], self._fill_playlists,
                         "Writing the playlist…")
 
     # --- playlists ------------------------------------------------------------------------------------------------------
-    def _fill_playlists(self):
-        self._pls = self.lib.playlists() if self.lib and self.lib.writable else []
+    def _fill_playlists(self, pls=None):
+        """pls: [(name, ref, tracks)] as read in the background job (None: keep the ones read last time)."""
+        if pls is not None:
+            self._pls = pls
+        if not (self.lib and self.lib.writable):
+            self._pls = []
         self.pl_list.clear()
         for name, _ref, members in self._pls:
             self.pl_list.addItem(f"{name}  ({len(members)})")
@@ -449,7 +514,8 @@ class DevicesWindow(QDialog):
         if QMessageBox.question(self, "Delete Playlist", f"Delete the playlist “{name}” from the device? The songs "
                                 "stay.") != QMessageBox.StandardButton.Yes:
             return
-        self._start(lambda _p: self.lib.remove_playlist(ref), lambda _r: self._fill_playlists(), "Deleting…")
+        lib = self.lib
+        self._start(lambda _p: (lib.remove_playlist(ref), lib.playlists())[1], self._fill_playlists, "Deleting…")
 
     # --- sync -------------------------------------------------------------------------------------------------------
     def _library(self):
@@ -588,14 +654,17 @@ class DevicesWindow(QDialog):
                     self, "Sync", f"{len(sp.remove)} track(s) that an earlier sync put on the device are no longer "
                     "chosen and will be removed from it. Continue?") != QMessageBox.StandardButton.Yes:
                 return
-            if self.dev.kind == "ipod":
-                run = lambda prog: lib.run_sync(sp, api, prog, lambda: self._cancel, p)  # noqa: E731
-            else:
-                run = lambda prog: lib.run_sync(sp, api, prog, lambda: self._cancel)     # noqa: E731
+            ipod = self.dev.kind == "ipod"
+
+            def run(prog):
+                st = (lib.run_sync(sp, api, prog, lambda: self._cancel, p) if ipod else
+                      lib.run_sync(sp, api, prog, lambda: self._cancel))
+                return st, lib.playlists()
             self._start(run, self._synced, "Syncing…")
         self._start(plan, planned, "Working out what to change…")
 
-    def _synced(self, st):
+    def _synced(self, r):
+        st, pls = r
         msg = (f"Done: {st['added']} added, {st['kept']} already there, {st['removed']} removed"
                + (f", {st['playlists']} playlist(s)" if st.get("playlists") else "")
                + (" (cancelled)" if st.get("cancelled") else "") + ".")
@@ -606,29 +675,69 @@ class DevicesWindow(QDialog):
         if st["errors"]:
             QMessageBox.warning(self, "Sync", "\n".join(st["errors"][:12]) + ("\n…" if len(st["errors"]) > 12 else ""))
         if self.dev and self.dev.kind == "rockbox":
-            self._load()
+            self._load()                                     # new files: their tags are read from the device
         else:
-            self._loaded()
+            self._loaded(pls=pls)
         self._update_selection_summary()
 
     # --- background work -----------------------------------------------------------------------------------------
     def _start(self, fn, done, text):
+        """Run fn(progress) in the background. Everything but Cancel is greyed out meanwhile, a progress bar shows how
+        far along it is and, while music is copied, how fast and how long still."""
         self._busy, self._cancel = True, False
         self.status.setText(text); self.b_cancel.show()
-        for w in (self.tabs, self.combo, self.b_refresh, self.b_eject, self.b_folder):
-            w.setEnabled(False)
-        job = self.main._job(fn, "Devices")
-        job.progress.connect(self.status.setText)
+        self.pbar.setRange(0, 0); self.pbar.setFormat(""); self.pbar.show()
+        self.speed.setText(""); self.speed.show()
+        self.top_w.setEnabled(False); self.stack.setEnabled(False)
+        job = self._job = _Job(fn)
+        job.progress.connect(self._progress)
 
-        def finish(*_a):
-            self._busy = False
-            self.b_cancel.hide()
-            for w in (self.tabs, self.combo, self.b_refresh, self.b_eject, self.b_folder):
-                w.setEnabled(True)
-        job.done.connect(lambda r: (finish(), done(r)))
-        job.failed.connect(lambda msg: (finish(), self.status.setText(msg)))
+        def finish():
+            self._busy, self._job = False, None
+            self.b_cancel.hide(); self.pbar.hide(); self.speed.hide(); self.sub_w.hide()
+            self.top_w.setEnabled(True); self.stack.setEnabled(True); self._enable_top()
+
+        def later():
+            if self._want_uid and not self._busy:            # a device was plugged in meanwhile: show it now
+                QTimer.singleShot(0, self.refresh_devices)
+
+        def ok(r):
+            finish(); done(r); later()
+
+        def bad(msg):
+            finish(); self.status.setText(msg); later()
+        job.done.connect(ok)
+        job.failed.connect(bad)
         self.main._run(job)
         return job
+
+    def _progress(self, st):
+        if not self._busy:
+            return
+        self.status.setText(st["text"])
+        done, total = st.get("done"), st.get("total")
+        if total:
+            self.pbar.setRange(0, total); self.pbar.setValue(min(done or 0, total))
+            self.pbar.setFormat(f"{done or 0} / {total}")
+        else:
+            self.pbar.setRange(0, 0); self.pbar.setFormat("")
+        parts = []
+        if st.get("speed"):
+            parts.append(fmt_speed(st["speed"]))
+        if st.get("eta") is not None:
+            parts.append(f"{fmt_eta(st['eta'])} left")
+        self.speed.setText("  ·  ".join(parts))
+        sub = st.get("sub")
+        if sub:
+            label, frac = sub
+            self.sub_label.setText(label + (f"  {frac:.0%}" if frac is not None else ""))
+            self.sub_bar.setRange(0, 100 if frac is not None else 0)
+            if frac is not None:
+                self.sub_bar.setValue(round(frac * 100))
+        self.sub_w.setVisible(bool(sub))
+
+    def _enable_top(self):
+        self.b_eject.setEnabled(bool(self.devs)); self.combo.setEnabled(bool(self.devs))
 
     def _do_cancel(self):
         self._cancel = True
@@ -663,8 +772,9 @@ class DevicesWindow(QDialog):
 
     def showEvent(self, e):
         super().showEvent(e)
-        if not self.dev and not self._busy:
+        if not self.dev and not self._busy and not self._first:
             self.refresh_devices()
+        self._first = False
 
     def closeEvent(self, e):
         if self._busy:

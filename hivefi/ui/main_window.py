@@ -42,7 +42,6 @@ from .tabs_mixin import TabsMixin
 from .extra_panels import ExtraPanelsMixin
 from .panels_mixin import STATE_VERSION, PanelsMixin, heart_style
 from .seekbar import STYLES as SEEK_STYLES
-from .visualizer import STYLES as VIS_STYLES
 from .models import COLUMNS, DEFAULT_HIDDEN, MIME, TrackModel, fmt_time, paint_empty
 from .panels import LyricsPanel, NowPlayingPanel, TrackInfoPanel, UpNextPanel
 from .smart_dialog import SmartDialog
@@ -531,7 +530,7 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         self.dock_eq = self._dock("Equalizer", self.eq_panel, "dock_eq", R)
         self.tabifyDockWidget(self.dock_next, self.dock_lyrics); self.tabifyDockWidget(self.dock_lyrics, self.dock_info)
         self._build_visualizer()
-        self._build_extras()                                     # View → Add Panel copies, before restoreState
+        self._build_extras()                                     # View → Panels → Add Panel copies, before restoreState
         self.tabifyDockWidget(self.dock_info, self.dock_eq); self.tabifyDockWidget(self.dock_eq, self.dock_vis)
         for d in (self.dock_next, self.dock_lyrics, self.dock_info, self.dock_eq, self.dock_vis):
             d.hide()
@@ -554,70 +553,98 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_MediaStop), self, self.player.stop)
 
     def _build_menu(self):
+        """File (library and playlists), Edit (selection, tags, preferences), Playback (transport, queue, sound),
+        View (library view, tabs, panels, visualizer, look), Tools and Help."""
         mb = self.menuBar()
         f = mb.addMenu("&File")
         f.addAction("Add &Folder to Library…", self._add_folder)
         f.addAction("&Rescan Library", QKeySequence("F5"), self.scan_library)
+        f.addAction("Process &Inbox Now", self._process_inbox)
+        f.addSeparator()
         f.addAction("New &Auto Playlist…", self._new_smart)
         f.addAction("&Import Playlist (M3U)…", self._import_m3u)
         f.addAction("&Save Queue as Playlist…", self._save_queue_playlist)
+        f.addAction("&Export Library / Selection…", self._export_tracks)
         f.addSeparator()
-        f.addAction("&Sync with Navidrome", QKeySequence("Ctrl+Shift+S"), self.sync_now)
-        f.addAction("&Preferences…", QKeySequence("Ctrl+,"), self.open_settings)
+        f.addAction("Sync with &Navidrome", QKeySequence("Ctrl+Shift+S"), self.sync_now)
         f.addSeparator()
         f.addAction("&Quit", QKeySequence("Ctrl+Q"), self._quit)
+
         e = mb.addMenu("&Edit")
         e.addAction("Select &All", QKeySequence("Ctrl+A"), self._select_all)
+        e.addAction("&Search Library", QKeySequence("Ctrl+F"), self.search.setFocus)
+        e.addSeparator()
         e.addAction("&Edit Tags…", QKeySequence("Shift+Return"),
                     lambda: (lambda loc: loc and self._edit_tags(loc))([t for t in self._selected() if t["source"] == "local"]))
-        e.addSeparator()
-        e.addAction("&Shuffle Play Selection", lambda: self._shuffle_play(self._selected()))
         e.addAction("&Remove from Library…", lambda: self._remove_from_library())
+        e.addSeparator()
+        e.addAction("&Preferences…", QKeySequence("Ctrl+,"), self.open_settings)
+
         p = mb.addMenu("&Playback")
         p.addAction("Play/Pause", QKeySequence("Ctrl+Space"), self.player.toggle)
-        p.addAction("Next", QKeySequence("Ctrl+Right"), self.player.next)
-        p.addAction("Previous", QKeySequence("Ctrl+Left"), self.player.previous)
         p.addAction("Stop", self.player.stop)
-        self.act_stop_after = p.addAction("Stop after Current"); self.act_stop_after.setCheckable(True)
-        self.act_stop_after.toggled.connect(self.player.set_stop_after_current)
-        self.player.stopAfterChanged.connect(self.act_stop_after.setChecked)
-        p.addAction("Clear Queue", self.player.clear)
+        p.addAction("Previous", QKeySequence("Ctrl+Left"), self.player.previous)
+        p.addAction("Next", QKeySequence("Ctrl+Right"), self.player.next)
+        p.addAction("Seek Back 10 s", QKeySequence("Ctrl+Shift+Left"), lambda: self._seek_by(-10_000))
+        p.addAction("Seek Forward 10 s", QKeySequence("Ctrl+Shift+Right"), lambda: self._seek_by(10_000))
         p.addSeparator()
         self.act_shuffle = p.addAction("Shuffle", QKeySequence("Ctrl+H")); self.act_shuffle.setCheckable(True)
         self.act_shuffle.setChecked(self.cfg.shuffle)
         self.act_shuffle.toggled.connect(self.btn_shuffle.setChecked)          # the button does the work
         self.btn_shuffle.toggled.connect(self.act_shuffle.setChecked)
         p.addAction("Repeat (Off / All / One)", QKeySequence("Ctrl+R"), self._cycle_repeat)
-        p.addAction("Volume Up", QKeySequence("Ctrl+Up"), lambda: self.vol.setValue(min(100, self.vol.value() + 5)))
-        p.addAction("Volume Down", QKeySequence("Ctrl+Down"), lambda: self.vol.setValue(max(0, self.vol.value() - 5)))
-        p.addAction("Mute / Unmute", QKeySequence("Ctrl+Shift+M"), self._toggle_mute)
-        p.addAction("Seek Forward 10 s", QKeySequence("Ctrl+Shift+Right"), lambda: self._seek_by(10_000))
-        p.addAction("Seek Back 10 s", QKeySequence("Ctrl+Shift+Left"), lambda: self._seek_by(-10_000))
+        p.addAction("Shuffle Play Selection", lambda: self._shuffle_play(self._selected()))
+        self.act_stop_after = p.addAction("Stop after Current"); self.act_stop_after.setCheckable(True)
+        self.act_stop_after.toggled.connect(self.player.set_stop_after_current)
+        self.player.stopAfterChanged.connect(self.act_stop_after.setChecked)
+        a = p.addAction("Auto-DJ (keep playing similar-random tracks)"); a.setCheckable(True)
+        a.setChecked(self.cfg.auto_dj); a.toggled.connect(self._toggle_auto_dj)
+        p.addAction("Clear Queue", self.player.clear)
+        p.addSeparator()
         rp = p.addMenu("Rate Playing Track")
         for r in range(6):
             rp.addAction("★" * r if r else "No rating", QKeySequence(f"Ctrl+{r}"),
                          lambda r=r: self.player.current and self.set_rating([self.player.current], r))
-        p.addSeparator()
         sm = p.addMenu("Sleep Timer"); self.sleep_group = QActionGroup(self)
         for label, mins in (("Off", 0), ("15 minutes", 15), ("30 minutes", 30), ("45 minutes", 45),
                             ("1 hour", 60), ("90 minutes", 90)):
             a = sm.addAction(label); a.setCheckable(True); a.setChecked(mins == 0); self.sleep_group.addAction(a)
             a.triggered.connect(lambda _c, m=mins: self._set_sleep(m))
-        p.addAction("Equalizer", QKeySequence("Ctrl+E"), self.show_equalizer)
         p.addSeparator()
-        a = p.addAction("Auto-DJ (keep playing similar-random tracks)"); a.setCheckable(True)
-        a.setChecked(self.cfg.auto_dj); a.toggled.connect(self._toggle_auto_dj)
+        p.addAction("Volume Up", QKeySequence("Ctrl+Up"), lambda: self.vol.setValue(min(100, self.vol.value() + 5)))
+        p.addAction("Volume Down", QKeySequence("Ctrl+Down"), lambda: self.vol.setValue(max(0, self.vol.value() - 5)))
+        p.addAction("Mute / Unmute", QKeySequence("Ctrl+Shift+M"), self._toggle_mute)
+        p.addSeparator()
+        p.addAction("Equalizer", QKeySequence("Ctrl+E"), self.show_equalizer)
         rm = p.addMenu("ReplayGain"); rg_group = QActionGroup(self)
         for label, mode in (("Off", "off"), ("Track gain", "track"), ("Album gain", "album")):
             a = rm.addAction(label); a.setCheckable(True); a.setChecked(self.cfg.rg_mode == mode); rg_group.addAction(a)
             a.triggered.connect(lambda _c, m=mode: self._set_rg_mode(m))
         p.addAction("Audio Settings…", QKeySequence("Ctrl+Shift+A"), self.open_audio_settings)
+
         v = mb.addMenu("&View")
-        v.addAction("Focus Search", QKeySequence("Ctrl+F"), self.search.setFocus)
-        v.addAction("Lyrics", QKeySequence("Ctrl+L"), self.show_lyrics)
-        v.addAction("Now Playing Options…", self._configure_now_playing)
-        v.addSeparator()
+        mg = QActionGroup(self)
+        self.act_menu_browser = v.addAction("Columns View"); self.act_menu_albums = v.addAction("Albums View")
+        for a, mode in ((self.act_menu_browser, "browser"), (self.act_menu_albums, "albums")):
+            a.setCheckable(True); mg.addAction(a); a.setChecked(self.cfg.view_mode == mode)
+            a.triggered.connect(lambda _c, md=mode: self._set_view_mode(md))
+        tm = v.addMenu("Track List"); lg = QActionGroup(self)
+        self.act_list_details = tm.addAction("Details"); self.act_list_albums = tm.addAction("Album and Tracks")
+        for a, mode in ((self.act_list_details, "details"), (self.act_list_albums, "albums")):
+            a.setCheckable(True); lg.addAction(a); a.setChecked(self.cfg.list_mode == mode)
+            a.triggered.connect(lambda _c, md=mode: self._set_list_mode(md))
+        a = v.addAction("Expand Album on Click"); a.setCheckable(True); a.setChecked(bool(self.cfg.grid_expand))
+        a.setToolTip("Albums view: show the clicked album's tracks under its row")
+        a.toggled.connect(self._set_grid_expand)
         self.lib_menu = v.addMenu("Libraries"); self.lib_menu.aboutToShow.connect(self._build_lib_menu)
+        v.addSeparator()
+        v.addAction("New Tab", QKeySequence("Ctrl+T"), lambda: self._new_tab())
+        v.addAction("Close Tab", QKeySequence("Ctrl+W"), lambda: self._close_tab())
+        v.addAction("Visualizer Tab", lambda: self._open_page("visualizer"))
+        v.addAction("Now Playing Tab", lambda: self._open_page("nowplaying"))
+        v.addAction("Back", QKeySequence("Alt+Left"), lambda: self._nav_go(-1))
+        v.addAction("Forward", QKeySequence("Alt+Right"), lambda: self._nav_go(1))
+        v.addSeparator()
         pm = v.addMenu("Panels")
         self._panels_mark = pm.addSeparator()                     # the panels go above it, refreshed on opening:
         pm.aboutToShow.connect(lambda: self._refresh_panels_menu(pm))   # added copies come and go
@@ -625,12 +652,28 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         for tb in self.toolbars:
             pm.addAction(tb.toggleViewAction())
         pm.addSeparator()
+        am = pm.addMenu("Add Panel"); am.aboutToShow.connect(lambda: self._fill_add_panel_menu(am))
+        rm = pm.addMenu("Remove Panel"); rm.aboutToShow.connect(lambda: self._fill_remove_panel_menu(rm))
+        pm.addSeparator()
         self.act_edit = pm.addAction("Edit Mode", QKeySequence("Ctrl+Shift+E")); self.act_edit.setCheckable(True)
         self.act_edit.setChecked(self.edit_mode); self.act_edit.toggled.connect(self._set_edit_mode)
         pm.addAction("Reset Layout", self._reset_layout)
-        am = v.addMenu("Add Panel"); am.aboutToShow.connect(lambda: self._fill_add_panel_menu(am))
-        rm = v.addMenu("Remove Panel"); rm.aboutToShow.connect(lambda: self._fill_remove_panel_menu(rm))
         self.layout_menu = v.addMenu("Layouts"); self.layout_menu.aboutToShow.connect(self._build_layout_menu)
+        vm = v.addMenu("Visualizer")
+        vm.addAction("Show Visualizer", self.dock_vis.show)
+        vm.addAction("Full Screen", QKeySequence("F8"), self.open_fullscreen_vis)
+        vm.addSeparator()
+        stm = vm.addMenu("Style"); stm.aboutToShow.connect(lambda: self._fill_vis_style_menu(stm))
+        cm = vm.addMenu("Colors"); cm.aboutToShow.connect(lambda: self.vis.fill_colors_menu(cm))
+        om = vm.addMenu("Options"); om.aboutToShow.connect(lambda: self._fill_vis_options_menu(om))
+        vm.addSeparator()
+        vm.addAction("Import Presets…", self.import_presets_dialog)
+        vm.addAction("Import Preset Folder…", lambda: self.import_presets_dialog(folder=True))
+        vm.addAction("Download Preset Packs…", self.open_preset_packs)
+        vm.addAction("Open Presets Folder", self._open_presets_folder)
+        v.addAction("Lyrics", QKeySequence("Ctrl+L"), self.show_lyrics)
+        v.addSeparator()
+        self.skin_menu = v.addMenu("Skin"); self._build_skin_menu()
         v.addAction("Customize Player Bar…", self.customize_player_bar)
         sm = v.addMenu("Seek Bar Style"); sg = QActionGroup(self)
         for key, label in SEEK_STYLES.items():
@@ -639,60 +682,48 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         sm.addSeparator()
         a = sm.addAction("Analyse streamed tracks too (downloads them)"); a.setCheckable(True)
         a.setChecked(self.cfg.waveform_remote); a.toggled.connect(self._set_waveform_remote)
-        vm = v.addMenu("Visualizer Style"); vg = QActionGroup(self)
-        for key, label in VIS_STYLES.items():
-            a = vm.addAction(label); a.setCheckable(True); a.setChecked(key == self.cfg.vis_style); vg.addAction(a)
-            a.triggered.connect(lambda _c, k=key: self._set_vis_style(k))
-        vm.addSeparator()
-        vm.addAction("Fullscreen Visualizer", QKeySequence("F8"), self.open_fullscreen_vis)
-        fm = vm.addMenu("Fullscreen Effect"); fm.aboutToShow.connect(lambda: self._fill_fullscreen_menu(fm))
-        vm.addSeparator()
-        cm = vm.addMenu("Colors"); cm.aboutToShow.connect(lambda: self.vis.fill_colors_menu(cm))
-        vm.addAction("Show Visualizer", self.dock_vis.show)
-        vm.addSeparator()
-        vm.addAction("Import MilkDrop Presets…", self.import_presets_dialog)
-        vm.addAction("Import MilkDrop Preset Folder…", lambda: self.import_presets_dialog(folder=True))
-        vm.addAction("Download Preset Packs…", self.open_preset_packs)
-        vm.addAction("Open Presets Folder", self._open_presets_folder)
-        v.addAction("Columns View", lambda: self._set_view_mode("browser"))
-        v.addAction("Albums View", lambda: self._set_view_mode("albums"))
-        a = v.addAction("Expand Album on Click"); a.setCheckable(True); a.setChecked(bool(self.cfg.grid_expand))
-        a.setToolTip("Albums view: show the clicked album's tracks under its row")
-        a.toggled.connect(self._set_grid_expand)
-        lg = QActionGroup(self)
-        self.act_list_details = v.addAction("Track List: Details"); self.act_list_albums = v.addAction("Track List: Album and Tracks")
-        for a, mode in ((self.act_list_details, "details"), (self.act_list_albums, "albums")):
-            a.setCheckable(True); lg.addAction(a); a.setChecked(self.cfg.list_mode == mode)
-            a.triggered.connect(lambda _c, md=mode: self._set_list_mode(md))
-        v.addSeparator()
-        v.addAction("New Tab", QKeySequence("Ctrl+T"), lambda: self._new_tab())
-        v.addAction("Close Tab", QKeySequence("Ctrl+W"), lambda: self._close_tab())
-        v.addAction("Visualizer Tab", lambda: self._open_page("visualizer"))
-        v.addAction("Now Playing Tab", lambda: self._open_page("nowplaying"))
-        v.addAction("Back", QKeySequence("Alt+Left"), lambda: self._nav_go(-1))
-        v.addAction("Forward", QKeySequence("Alt+Right"), lambda: self._nav_go(1))
-        self.skin_menu = v.addMenu("Skin"); self._build_skin_menu()
+        v.addAction("Now Playing Options…", self._configure_now_playing)
         v.addSeparator()
         v.addAction("Mini Player", QKeySequence("Ctrl+M"), self._enter_mini)
         v.addAction("Full Screen", QKeySequence("F11"),
                     lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen())
+
         tl = mb.addMenu("&Tools")
+        tl.addAction("&Batch Tag Tools…", self._tag_tools)
+        tl.addAction("Find Cover Art &Online…", self._find_covers_online)
+        tl.addAction("Scan &ReplayGain…", self._scan_rg)
         tl.addAction("&Organise Files…", self._organize)
         tl.addAction("&Convert…", self._convert)
+        tl.addSeparator()
         tl.addAction("D&evices (iPod, Rockbox)…", QKeySequence("Ctrl+Shift+D"), self.open_devices)
         tl.addAction("S&ync to Folder / Device…", self._sync_device)
-        tl.addAction("Scan &ReplayGain…", self._scan_rg)
-        tl.addAction("Find Cover Art &Online…", self._find_covers_online)
-        tl.addAction("&Batch Tag Tools…", self._tag_tools)
-        tl.addAction("&Export Library / Selection…", self._export_tracks)
         tl.addSeparator()
-        tl.addAction("Library &Statistics…", self._show_stats)
-        tl.addAction("Process &Inbox Now", self._process_inbox)
         tl.addAction("Find &Duplicates…", self._find_duplicates)
         tl.addAction("Find &Missing Files…", self._find_missing)
+        tl.addAction("Library &Statistics…", self._show_stats)
+
         h = mb.addMenu("&Help")
         h.addAction("Check for &Updates…", lambda: self.check_updates(manual=True))
+        h.addSeparator()
         h.addAction("&About Hivefi…", self._about)
+
+    def _fill_vis_style_menu(self, menu):
+        """View → Visualizer → Style: the main visualizer's style (the panel, the Visualizer tab and full screen)."""
+        from .visualizer import fill_style_menu
+        for a in menu.actions():
+            if a.menu() is not None:
+                a.menu().deleteLater()
+        menu.clear()
+        fill_style_menu(menu, self.cfg.vis_style, self._set_vis_style)
+
+    def _fill_vis_options_menu(self, menu):
+        from .visualizer import fill_motion_menus
+        for a in menu.actions():
+            if a.menu() is not None:
+                a.menu().deleteLater()
+        menu.clear()
+        fill_motion_menus(menu, int(self.cfg.vis_full_cycle), self.cfg.vis_full_quality,
+                          lambda v: self._set_vis_motion(cycle=v), lambda v: self._set_vis_motion(quality=v))
 
     def _connect_player(self):
         P = self.player
@@ -1795,7 +1826,7 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
             a = m.addAction(folder); a.setCheckable(True); a.setChecked(self.cfg.lib_enabled(folder))
             a.toggled.connect(lambda on, f=folder: self.set_library_enabled(f, on))
         if m.isEmpty():
-            m.addAction("No libraries yet (File → Preferences)").setEnabled(False)
+            m.addAction("No libraries yet (Edit → Preferences)").setEnabled(False)
         m.addSeparator()
         m.addAction("Local music only", self._local_only)
         m.addAction("Enable all libraries", self._enable_all)
@@ -1974,8 +2005,10 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
                 self, "Sync to Device", f"{len(pl.extra)} music file(s) on the device are not part of this sync and "
                 "will be deleted. Continue?") != QMessageBox.StandardButton.Yes:
             return
-        w = self._job(lambda prog: devicesync.execute(pl, o, api, prog, lambda: self._closing,
-                                                      {name: tracks} if name else None), "Sync to Device")
+        from ..progress import Tracker, describe
+        w = self._job(lambda prog: devicesync.execute(pl, o, api, Tracker(lambda st: prog(describe(st))),
+                                                      lambda: self._closing, {name: tracks} if name else None),
+                      "Sync to Device")
         def done(st):
             msg = (f"Synced: {st['copied']} copied, {st['converted']} converted, {st['downloaded']} downloaded, "
                    f"{st['skipped']} up to date, {st['deleted']} deleted")
@@ -1987,20 +2020,37 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
 
     # --- iPods and Rockbox players ---
     def _devices_changed(self, announce=True, force=False):
-        """Look for players when what is mounted changes (cheap: /proc/self/mounts), and say when one arrives."""
+        """Look for players when what is mounted changes (cheap: /proc/self/mounts). Reading a player that has just
+        been mounted can take seconds (an iPod's system files, a spinning disk), so that happens in the background.
+        A player that arrives opens the Devices window on it."""
         from .. import devices
         key = (tuple(sorted(m for _b, m, t in devices.mounts() if t in devices.FS_TYPES)), tuple(self.cfg.device_folders))
-        if key == self._dev_mounts and not force:
+        if (key == self._dev_mounts and not force) or getattr(self, "_dev_finding", False):
             return
         self._dev_mounts = key
-        old = {d.uid for d in self._devices}
-        self._devices = devices.find(self.cfg.device_folders)
-        new = [d for d in self._devices if d.uid not in old]
-        if announce and new:
-            self.statusBar().showMessage(f"{new[0].title} ({new[0].kind_label}) connected: Tools → Devices", 10000)
-        win = self._devices_win
-        if win is not None and win.isVisible() and not win._busy and (new or len(old) != len(self._devices)):
-            win.refresh_devices()
+        self._dev_finding = True
+        folders = list(self.cfg.device_folders)
+        w = Worker(lambda _p: devices.find(folders))
+
+        def found(devs):
+            self._dev_finding = False
+            old = {d.uid for d in self._devices}
+            self._devices = devs
+            new = [d for d in devs if d.uid not in old]
+            win = self._devices_win
+            if announce and new and not getattr(self, "_closing", False):
+                self.statusBar().showMessage(f"{new[0].title} ({new[0].kind_label}) connected", 10000)
+                if self.cfg.device_popup:
+                    win = self.open_devices()
+                    win.refresh_devices(select_uid=new[0].uid)
+                    return
+            if win is not None and win.isVisible() and not win._busy and (new or len(old) != len(devs)):
+                win.refresh_devices()
+
+        def failed(_msg):
+            self._dev_finding = False
+        w.done.connect(found); w.failed.connect(failed)
+        self._run(w)
 
     def record_outside_plays(self, plays):
         """Plays that happened on a device: [(library track, count, time of the last one)]. They count like plays
@@ -2035,14 +2085,17 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
 
     def _send_to_device(self, uid, tracks):
         win = self.open_devices()
+        if win._busy:                                   # still looking for / reading the device: send once that is done
+            QTimer.singleShot(500, lambda: self._send_to_device(uid, tracks))
+            return
         i = next((n for n, d in enumerate(win.devs) if d.uid == uid), -1)
         if i < 0:
             return
         if win.combo.currentIndex() != i:
             win.combo.setCurrentIndex(i)
-        if win._busy:                                   # still reading the device: send once that is done
-            QTimer.singleShot(500, lambda: self._send_to_device(uid, tracks))
-            return
+            if win._busy:
+                QTimer.singleShot(500, lambda: self._send_to_device(uid, tracks))
+                return
         win.tabs.setCurrentIndex(1)
         win.send(tracks)
 
@@ -2168,12 +2221,12 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
     def import_presets_dialog(self, _checked=False, folder=False):
         """Winamp MilkDrop presets (.milk): copied into the presets folder, each one becomes a visualizer effect."""
         if folder:
-            d = QFileDialog.getExistingDirectory(self, "Import a folder of MilkDrop presets")
+            d = QFileDialog.getExistingDirectory(self, "Import a folder of presets")
             paths = [str(q) for q in Path(d).rglob("*.milk")] if d else []
             if d and not paths:
                 QMessageBox.information(self, "Import presets", "No .milk files in that folder."); return
         else:
-            paths, _f = QFileDialog.getOpenFileNames(self, "Import MilkDrop presets", "",
+            paths, _f = QFileDialog.getOpenFileNames(self, "Import presets", "",
                                                      "MilkDrop presets (*.milk);;All files (*)")
         if paths:
             self.import_presets(paths)
@@ -2201,7 +2254,7 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
             ok += 1; shaders += bool(pr.has_shaders)
         if not quiet:
             msg = f"Imported {ok} preset{'s' if ok != 1 else ''}. They are in the visualizer's effects " \
-                  "(full screen: ← / →; a visualizer panel: right-click → Effects)."
+                  "(View → Visualizer → Style → Presets, or right-click a visualizer → Style)."
             if shaders:
                 msg += f"\n\n{shaders} of them use MilkDrop 2 pixel shaders, which Hivefi cannot run: those look " \
                        "different from Winamp."
@@ -2256,6 +2309,8 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         mode = mode if mode in ("browser", "albums") else "browser"
         self.cfg.view_mode = mode
         (self.act_albums if mode == "albums" else self.act_browser).setChecked(True)
+        if hasattr(self, "act_menu_albums"):
+            (self.act_menu_albums if mode == "albums" else self.act_menu_browser).setChecked(True)
         self.top_stack.setCurrentIndex(1 if mode == "albums" else 0)
         if not initial and self.dock_browser.isVisible() and self.dock_tracks.isVisible() \
                 and not self.dock_browser.isFloating() and not self.dock_tracks.isFloating() \
@@ -2357,40 +2412,11 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
         """Apply the user's shortcut changes (cfg.shortcuts, or `overrides` which also replaces them)."""
         if overrides is not None:
             self.cfg.shortcuts = {k: v for k, v in overrides.items() if self.shortcut_defaults.get(k) != v}
+        else:                                                   # commands that moved to another menu keep their keys
+            self.cfg.shortcuts = {shortcuts.MOVED.get(k, k): v for k, v in (self.cfg.shortcuts or {}).items()}
         for key, a in self.shortcut_actions.items():
             seq = self.cfg.shortcuts.get(key, self.shortcut_defaults[key])
             a.setShortcut(QKeySequence(seq) if seq else QKeySequence())
-
-    def _fill_fullscreen_menu(self, menu):
-        """Effect choice, automatic cycling and quality of the full-screen visualizer."""
-        from .. import vizfx
-        menu.clear(); c = self.cfg
-        g = QActionGroup(menu)
-        a = menu.addAction("Auto (cycle through all)"); a.setCheckable(True); a.setChecked(c.vis_full_effect == "auto")
-        g.addAction(a); a.triggered.connect(lambda: self._set_full("vis_full_effect", "auto"))
-        menu.addSeparator()
-        from .visualizer import fill_effects_menu                 # ◈ = MilkDrop-style feedback, ▮ = classic
-        fill_effects_menu(menu, c.vis_full_effect, lambda n: self._set_full("vis_full_effect", n),
-                          label=lambda e: ("◈ " if e.family == "milkdrop" else "▮ ") + e.name, group=g)
-        menu.addSeparator()
-        sm = menu.addMenu("Change effect every"); sg = QActionGroup(sm)
-        for secs in (0, 15, 30, 60, 120):
-            act = sm.addAction("never" if secs == 0 else f"{secs} seconds"); act.setCheckable(True)
-            act.setChecked(c.vis_full_cycle == secs); sg.addAction(act)
-            act.triggered.connect(lambda _c, s=secs: self._set_full("vis_full_cycle", s))
-        qm = menu.addMenu("Quality"); qg = QActionGroup(qm)
-        for q in ("low", "medium", "high"):
-            act = qm.addAction(q.capitalize()); act.setCheckable(True); act.setChecked(c.vis_full_quality == q)
-            qg.addAction(act); act.triggered.connect(lambda _c, q=q: self._set_full("vis_full_quality", q))
-
-    def _set_full(self, key, value):
-        setattr(self.cfg, key, value)
-        fs = getattr(self, "fs_vis", None)
-        if fs is not None:
-            if key == "vis_full_effect":
-                (fs.set_auto(True) if value == "auto" else fs.select(value, remember=False))
-            elif key == "vis_full_cycle":
-                fs.cycle = value
 
     def _import_skin(self):
         path, _ = QFileDialog.getOpenFileName(self, "Import skin", "", "Skins (*.json)")
@@ -2860,6 +2886,9 @@ class MainWindow(ExtraPanelsMixin, PanelsMixin, TabsMixin, QMainWindow):
             if self.api: self.sync_now(silent=True)
 
     def closeEvent(self, e):
+        for v in (self._all_vis() if hasattr(self, "vis") else []):
+            if v.is_fullscreen:                                  # a separate top-level window: it would keep the app alive
+                v.exit_fullscreen()
         if self.cfg.close_to_tray and self.tray and self.tray.isVisible() and not self._quitting:
             self.hide(); e.ignore()
             if getattr(self, "menu_win", None): self.menu_win.hide()

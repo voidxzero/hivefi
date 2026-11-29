@@ -1,4 +1,4 @@
-"""View → Visualizer Style → Download Preset Packs: fetch the original MilkDrop presets published by projectM."""
+"""View → Visualizer → Download Preset Packs: fetch the original MilkDrop presets published by projectM."""
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QProgressBar,
                              QPushButton, QVBoxLayout)
@@ -81,8 +81,8 @@ class PresetPacksDialog(QDialog):
         if error:
             self.msg.setText(f"{pack.title}: {error}")
         else:
-            self.msg.setText(f"{pack.title}: {n:,} presets ready. Find them under Effects → Presets (full screen: "
-                             "View → Full-screen Visualizer effect menu, or ← / → while it runs).")
+            self.msg.setText(f"{pack.title}: {n:,} presets ready. Find them under View → Visualizer → Style → "
+                             "Presets, or right-click a visualizer → Style → Presets.")
         self._refresh()
 
     def _remove(self, pack):

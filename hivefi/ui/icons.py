@@ -45,6 +45,9 @@ def draw(painter: QPainter, rect: QRectF, kind: str, color: QColor):
             path.addPath(_tri(4.5, 6, 12.5, 18, False)); path.addPath(_tri(11.5, 6, 19.5, 18, False))
         bar_x = 19.5 if right else 2.7
         path.addRoundedRect(QRectF(bar_x, 6, 1.8, 12), 0.6, 0.6)
+    elif kind == "eject":
+        path.moveTo(12, 4.5); path.lineTo(19.5, 13); path.lineTo(4.5, 13); path.closeSubpath()
+        path.addRoundedRect(QRectF(4.5, 15.5, 15, 3), 0.8, 0.8)
     elif kind in ("volume", "muted"):
         path.moveTo(3.5, 9); path.lineTo(7.5, 9); path.lineTo(12.5, 4.5); path.lineTo(12.5, 19.5)
         path.lineTo(7.5, 15); path.lineTo(3.5, 15); path.closeSubpath()
@@ -131,6 +134,11 @@ def media_icon(sp, colors: dict | None = None) -> QIcon | None:
 def toggle_icon(kind: str, colors: dict | None = None) -> QIcon:
     """shuffle / repeat / repeat_one: text colour when off, the skin's accent when the (checkable) button is on."""
     return QIcon(_Engine(kind, accent_when_on=True, colors=colors))
+
+
+def glyph_icon(kind: str) -> QIcon:
+    """One of the drawn glyphs by name ("eject", "play"...), in the skin's text colour."""
+    return QIcon(_Engine(kind))
 
 
 def icon(widget, sp, colors: dict | None = None) -> QIcon:

@@ -105,12 +105,12 @@ class Config:
     player_bar: dict = field(default_factory=dict)    # position, items, height, status, borders, colours; see ui/playerbar
     seek_style: str = "waveform"         # slider | bar | waveform | wave_line
     waveform_remote: bool = False        # also analyse streamed (server) tracks for the waveform: downloads the track
-    vis_style: str = "bars"              # bars | mirror | line | radial | spectrogram | vu
+    vis_style: str = "bars"              # bars | mirror | line | radial | spectrogram | vu | auto | fx:<effect>
     vis_enabled: bool = True             # put spectrum/level analysers in the audio chain (about 1% CPU)
     vis_active: bool = False             # runtime only: a visualizer panel is visible
     vis_bars: int = 48
-    vis_full_effect: str = "auto"        # fullscreen visualizer: effect name, or 'auto' to cycle through all
-    vis_full_cycle: int = 30             # seconds per effect in auto mode (0 = stay)
+    vis_full_effect: str = "auto"        # unused: the old separate fullscreen effect (full screen now shows vis_style)
+    vis_full_cycle: int = 30             # Auto style: seconds per effect (0 = stay)
     vis_full_quality: str = "medium"     # low | medium | high: resolution of the feedback effects
     vis_colors: str = "skin"             # colour scheme name (see ui/visualizer.SCHEMES)
     vis_custom: list = field(default_factory=lambda: ["#7a1fd8", "#ff4fb8", "#ffe14a"])   # custom low/mid/peak
@@ -138,7 +138,8 @@ class Config:
     notify_track: bool = False           # a desktop notification when the song changes
     notify_only_inactive: bool = True    # ... but not while the Hivefi window is in front
     animations: bool = True              # short fades on tab switches, jumps and opened albums
-    extra_panels: list = field(default_factory=list)   # View → Add Panel copies: {"id", "kind", own settings}
+    device_popup: bool = True            # open the Devices window when an iPod / Rockbox player is plugged in
+    extra_panels: list = field(default_factory=list)   # View → Panels → Add Panel copies: {"id", "kind", own settings}
     np_fields: list = field(default_factory=lambda: ["title", "artist", "album"])   # what Now Playing shows, in order
     np_labels: bool = False              # ... with the name of each field in front
     check_updates: bool = True           # look for a newer version on GitHub at startup

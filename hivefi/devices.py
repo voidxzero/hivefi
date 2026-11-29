@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import convert, devicesync, gpod, organizer
 from .config import cache_dir
+from .progress import copy_file, report
 from .duplicates import LOSSLESS
 
 AUDIO_EXT = devicesync.AUDIO_EXT
@@ -434,11 +435,11 @@ class DeviceLibrary:
                     errors.append(f"{out.name}: already exists, skipped")
                 else:
                     out.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, out); done += 1
+                    copy_file(src, out, progress, f"Copying from the device {n + 1}/{len(tracks)}", n + 1, len(tracks))
+                    done += 1
             except OSError as e:
                 errors.append(f"{os.path.basename(src)}: {e}")
-            if progress:
-                progress(f"Copying from the device {n + 1}/{len(tracks)}")
+            report(progress, f"Copying from the device {n + 1}/{len(tracks)}", n + 1, len(tracks))
         return done, errors
 
 
@@ -485,8 +486,7 @@ class RockboxLibrary(DeviceLibrary):
             t = {k: v for k, v in tags.items() if not k.startswith("_")}
             t.update(ref=rel, path=str(p), source="device", size=st.st_size)
             out.append(t)
-            if progress and n % 25 == 0:
-                progress(f"Reading the device {n + 1}/{len(files)}")
+            report(progress, f"Reading the device {n + 1}/{len(files)}", n + 1, len(files))
         if not cancelled():
             try:
                 _cache_path(self.dev).write_text(json.dumps(new_cache))
@@ -650,10 +650,14 @@ class IpodLibrary(DeviceLibrary):
             return []
         if self.db:
             self.db.close()
+        report(progress, "Reading the iPod's music database…")
         self.db = gpod.ITunesDB(self.dev.mount)
         self.dev.name = self.db.name() or self.dev.name
         self._refs, out = {}, []
-        for pt in self.db.tracks():
+        pts = list(self.db.tracks())
+        for n, pt in enumerate(pts):
+            if n % 50 == 0 or n + 1 == len(pts):
+                report(progress, f"Reading the iPod {n + 1}/{len(pts)}", n + 1, len(pts))
             t = gpod.ITunesDB.as_dict(pt)
             ref = C_addr(pt)
             self._refs[ref] = pt
@@ -758,9 +762,10 @@ class IpodLibrary(DeviceLibrary):
         if needs_convert(tt, "ipod", profile["convert"]):
             label = profile["fmt"] or IPOD_DEFAULT_FMT
             f = str(tmp / f"conv.{convert.FORMATS[label][0]}")
-            r = subprocess.run(convert.command(src, f, label), capture_output=True, text=True)
-            if r.returncode != 0:
-                raise RuntimeError((r.stderr.strip().splitlines() or ["ffmpeg failed"])[-1])
+            prog, step = getattr(self, "_progress", (None, ""))
+            what = f"Converting {os.path.basename(src)}"
+            convert.run(src, f, label, float(t.get("duration") or 0),
+                        lambda x: report(prog, step, sub=(what, x)))
         ext = Path(f).suffix.lstrip(".").lower()
         try:
             info = mutagen.File(f).info
@@ -785,6 +790,7 @@ class IpodLibrary(DeviceLibrary):
         except Exception:  # noqa: BLE001 - a song without a cover is fine
             cover = None
         pt = self.db.add_track(f, meta, cover)
+        self._last_bytes = os.path.getsize(f)
         ipod_path = gpod._s(pt.contents.ipod_path)
         st = os.stat(t["path"]) if t.get("source") == "local" else None
         man["tracks"][lib_key(t)] = {"ipod_path": ipod_path, "size": st.st_size if st else 0,
@@ -813,19 +819,21 @@ class IpodLibrary(DeviceLibrary):
                     if cancelled():
                         st["cancelled"] = True
                         break
+                    label = f"Sending to the iPod {n + 1}/{len(todo)}"
+                    report(progress, label, n + 1, len(todo))
+                    self._progress = (progress, label)            # _put reports a conversion's own progress
+                    self._last_bytes = 0
                     try:
                         self._put(t, profile, Path(tmp), api, man); st["added"] += 1
                     except Exception as e:  # noqa: BLE001 - reported at the end
                         st["errors"].append(f"{t.get('title') or t.get('path')}: {e}")
                         if isinstance(e, OSError) and e.errno == 28:          # device full: no point going on
                             break
-                    if progress:
-                        progress(f"Sending to the iPod {n + 1}/{len(todo)}")
+                    report(progress, label, n + 1, len(todo), self._last_bytes)
             if (sp.playlists or profile.get("remove")) and not st["cancelled"]:
                 st["playlists"] = self._write_playlists(sp.playlists, man, profile)
         finally:
-            if progress:
-                progress("Writing the iPod's music database…")
+            report(progress, "Writing the iPod's music database…")
             self._save(man)
             self.load()
         return st
@@ -917,7 +925,7 @@ def open_library(dev: Device) -> DeviceLibrary:
     return RockboxLibrary(dev) if dev.kind == "rockbox" else IpodLibrary(dev)
 
 
-def summary(dev: Device, lib: DeviceLibrary | None = None) -> list:
+def summary(dev: Device, lib: DeviceLibrary | None = None, battery=None) -> list:
     """[(label, value)] for the device's summary page, in order."""
     total, used, free = storage(dev.mount)
     from .stats import fmt_size
@@ -934,7 +942,8 @@ def summary(dev: Device, lib: DeviceLibrary | None = None) -> list:
     if dev.sysinfo.get("ModelNumStr"):
         rows.append(("Model number", str(dev.sysinfo["ModelNumStr"])))
     rows.append(("Capacity", f"{fmt_size(total)} ({fmt_size(free)} free)"))
-    rows.append(("Battery", battery(dev) or "Not reported by the device while connected"))
+    batt = battery if battery is not None else globals()["battery"](dev)    # (asked in the background by the window)
+    rows.append(("Battery", batt or "Not reported by the device while connected"))
     if lib is not None and lib.tracks:
         rows.append(("Music", f"{len(lib.tracks)} tracks, {fmt_size(lib.music_bytes)}"))
     rows.append(("Mounted at", dev.mount + (f"  ({dev.block}, {dev.fstype})" if dev.block else "")))

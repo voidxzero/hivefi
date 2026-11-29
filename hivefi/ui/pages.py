@@ -1,6 +1,6 @@
 """Whole-window pages that open as tabs next to the library tabs (like MusicBee's Visualizer and Now Playing tabs):
 
-* VisualizerPage: the visualizer effects drawn inside the window instead of only fullscreen;
+* VisualizerPage: the visualizer over the whole window (the same widget as the Visualizer panel);
 * NowPlayingPage: the cover blurred into a background, the cover with the previous ones fanned out behind it, the
   title, the queue, a waveform seek bar and a small spectrum."""
 from PyQt6.QtCore import QEasingCurve, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation, pyqtSignal
@@ -12,25 +12,21 @@ from . import anim
 from .album_tracks import album_key
 from .models import fmt_time
 from .panels import blurred
-from .viz_fullscreen import FullscreenVisualizer
 
 PAGE_TITLES = {"visualizer": "Visualizer", "nowplaying": "Now Playing"}
 
 
 class VisualizerPage(QWidget):
-    """The fullscreen visualizer as a child widget; only runs (and asks for analyser data) while it is on screen."""
-    fullscreenRequested = pyqtSignal()
+    """The visualizer over the whole window: the same widget (and settings) as the Visualizer panel, so the page, the
+    panel and full screen all show the same thing. Only runs (and asks for analyser data) while it is on screen."""
 
     def __init__(self, win):
         super().__init__(win)
         self.win = win
         lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
-        self.viz = FullscreenVisualizer(win.cfg, self, embedded=True)
-        self.viz.doubleClicked.connect(win.open_fullscreen_vis)
+        self.viz = win._make_vis_panel()
+        self.viz.overlay = True
         lay.addWidget(self.viz)
-        win.player.mp.visData.connect(self.viz.feed)
-        win.player.trackChanged.connect(self.viz.set_track)
-        self.viz.set_track(win.player.current)
         self._was_active = None
 
     def showEvent(self, e):
@@ -39,13 +35,14 @@ class VisualizerPage(QWidget):
         self._was_active = w.cfg.vis_active
         w.cfg.vis_active = True
         w.player.configure(relook=False)                      # the analysers must be posting while this is shown
-        self.viz.start(); self.viz.setFocus()
+        w._update_vis_availability()
+        if not self.viz.is_fullscreen:
+            self.viz.setFocus()
 
     def hideEvent(self, e):
         super().hideEvent(e)
-        self.viz.timer.stop()
         w = self.win
-        if self._was_active is not None:
+        if self._was_active is not None and not self.viz.is_fullscreen:
             w.cfg.vis_active = bool(self._was_active or w._kind_visible("vis"))
             w.player.configure(relook=False)
             self._was_active = None

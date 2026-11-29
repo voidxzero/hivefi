@@ -61,3 +61,16 @@ def test_animations_can_be_switched_off(win):
     assert anim.fade_in(win.top_stack) is None
     anim.ENABLED[0] = True
     assert anim.fade_in(win.top_stack) is not None
+
+
+def test_reorganised_menus_keep_saved_shortcuts(win):
+    w = win
+    w.cfg.shortcuts = {"File ▸ Preferences…": "Ctrl+Alt+K", "View ▸ Visualizer Style ▸ Fullscreen Visualizer": "F9"}
+    w.apply_shortcuts()
+    reg = w.shortcut_actions
+    assert reg["Edit ▸ Preferences…"].shortcut().toString() == "Ctrl+Alt+K"
+    assert reg["View ▸ Visualizer ▸ Full Screen"].shortcut().toString() == "F9"
+    assert set(w.cfg.shortcuts) == {"Edit ▸ Preferences…", "View ▸ Visualizer ▸ Full Screen"}
+    w.apply_shortcuts({})
+    texts = [a.text() for a in w.menuBar().actions()]
+    assert texts == ["&File", "&Edit", "&Playback", "&View", "&Tools", "&Help"]

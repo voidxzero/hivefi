@@ -2,11 +2,11 @@
 delete what is no longer wanted, and write playlists."""
 import os
 import shutil
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import convert, organizer
+from .progress import copy_file, report
 from .duplicates import LOSSLESS
 
 AUDIO_EXT = {".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".wav", ".wma", ".aiff", ".aif", ".ape", ".wv"}
@@ -147,25 +147,27 @@ def execute(pl: Plan, o: Options, api=None, progress=None, cancelled=lambda: Fal
         out, src = dest / it.rel, it.track.get("path")
         try:
             out.parent.mkdir(parents=True, exist_ok=True)
+            label = f"Syncing {n + 1}/{len(todo)}"
             if it.action == "copy":
-                shutil.copy2(src, out); stats["copied"] += 1
+                copy_file(src, out, progress, label, n + 1, len(todo)); stats["copied"] += 1
                 for ext in organizer.SIDECARS:                       # lyrics etc. travel with the song
                     side = Path(src).with_suffix(ext)
                     if side.is_file():
                         shutil.copy2(side, out.with_suffix(ext))
             elif it.action == "convert":
-                r = subprocess.run(convert.command(src, out, o.fmt), capture_output=True, text=True)
-                if r.returncode != 0:
-                    out.unlink(missing_ok=True)
-                    raise RuntimeError((r.stderr.strip().splitlines() or ["ffmpeg failed"])[-1])
+                what = f"Converting {os.path.basename(src)}"
+                report(progress, label, n + 1, len(todo), sub=(what, 0.0))
+                convert.run(src, out, o.fmt, float(it.track.get("duration") or 0),
+                            lambda f: report(progress, label, n + 1, len(todo), sub=(what, f)), cancelled)
+                report(progress, label, n + 1, len(todo), out.stat().st_size)
                 stats["converted"] += 1
             elif it.action == "download":
                 _download(api, it.track, out); stats["downloaded"] += 1
+                report(progress, label, n + 1, len(todo), out.stat().st_size)
         except Exception as e:  # noqa: BLE001 - reported at the end
             failed.add(it.rel)
             stats["errors"].append(f"{os.path.basename(it.rel)}: {e}")
-        if progress:
-            progress(f"Syncing {n + 1}/{len(todo)}")
+        report(progress, f"Syncing {n + 1}/{len(todo)}", n + 1, len(todo))
     for rel in pl.extra:
         try:
             (dest / rel).unlink(); stats["deleted"] += 1; removed.add(rel)
